@@ -12,7 +12,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "@hypercrawl/db/orm";
 import { getDb, platformAccounts, type Db } from "@hypercrawl/db";
 import { openJson, sealJson } from "./crypto.js";
 import {

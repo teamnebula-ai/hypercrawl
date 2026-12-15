@@ -121,6 +121,59 @@ describe("waitForChallengeResolved", () => {
   });
 });
 
+describe("waitForChallengeResolved with a network-idle signal (S3: condition waits, not fixed sleeps)", () => {
+  const denied =
+    "<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1>You don't have permission to access this server." +
+    "<p>Reference #18.ccd50b17.1700000000.1a2b3c4</p></body></html>";
+  const thin = "<html><head><title>Fixture</title></head><body><a href='/compose'>Compose</a></body></html>";
+  const cloudflare =
+    '<html><head><title>Just a moment...</title></head><body><script>window._cf_chl_opt={cvId:"3"}</script></body></html>';
+
+  it.each([["a denial page", denied], ["a thin stub", thin]])(
+    "gives up on %s that stopped changing as soon as the network is idle, not after the 3 s static window", async (_name, html) => {
+      const page = fakePage(Array(50).fill(html));
+      let t = 0;
+      vi.mocked(page.waitForTimeout).mockImplementation(async (ms: number) => { t += ms; });
+      const networkIdle = vi.fn(async (_ms: number) => true);
+      const r = await waitForChallengeResolved(page, { now: () => t, networkIdle });
+      expect(r).toEqual({ solved: false, html });
+      expect(networkIdle).toHaveBeenCalledTimes(1);
+      expect(t).toBeLessThan(1000);
+    },
+  );
+
+  it("keeps polling a static-looking page that is still changing, even on an idle network, and returns the real page", async () => {
+    const shell = (n: number) => `<html><head><title></title></head><body><div id='root'>loading ${n}</div></body></html>`;
+    const page = fakePage([shell(0), shell(1), shell(2), shell(3), realPageHtml]);
+    const networkIdle = vi.fn(async (_ms: number) => true);
+    const r = await waitForChallengeResolved(page, { now: makeClock(), timeoutMs: 20_000, networkIdle });
+    expect(r.solved).toBe(true);
+    expect(r.html).toContain("Real");
+  });
+
+  it("a network that never goes idle keeps the static window as before", async () => {
+    const page = fakePage(Array(50).fill(denied));
+    let t = 0;
+    vi.mocked(page.waitForTimeout).mockImplementation(async (ms: number) => { t += ms; });
+    const networkIdle = vi.fn(async (ms: number) => { t += ms; return false; });
+    const r = await waitForChallengeResolved(page, { now: () => t, networkIdle });
+    expect(r.solved).toBe(false);
+    expect(networkIdle).toHaveBeenCalled();
+    expect(t).toBeGreaterThanOrEqual(3000);
+  });
+
+  it("never shortens a self-solving challenge: the network-idle signal is not consulted", async () => {
+    const page = fakePage(Array(50).fill(cloudflare));
+    let t = 0;
+    vi.mocked(page.waitForTimeout).mockImplementation(async (ms: number) => { t += ms; });
+    const networkIdle = vi.fn(async (_ms: number) => true);
+    const r = await waitForChallengeResolved(page, { now: () => t, networkIdle });
+    expect(r.solved).toBe(false);
+    expect(networkIdle).not.toHaveBeenCalled();
+    expect(t).toBeGreaterThanOrEqual(8000);
+  });
+});
+
 /** Deterministic monotonic clock advancing 1000ms per call. */
 function makeClock(): () => number {
   let t = 0;

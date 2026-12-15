@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio";
+import * as cheerio from "./cheerio.js";
 
 /**
  * Parse a sitemap.xml document. Returns page `<url><loc>` entries and, for a

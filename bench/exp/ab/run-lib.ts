@@ -9,9 +9,13 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { AbRunner } from "./actions.js";
 import type { ReadSystem } from "./report.js";
+import { isHoldoutPath } from "../seal.js";
 
 export const SECTIONS = ["reads", "actions", "bot", "resources"] as const;
-export type Section = (typeof SECTIONS)[number];
+/** HYPERCRAWL_SNAPSHOT=1 (experimental) sections: run only when named. */
+export const SNAPSHOT_SECTIONS = ["snapreads", "refactions"] as const;
+export type Section = (typeof SECTIONS)[number] | (typeof SNAPSHOT_SECTIONS)[number];
+const ALL_SECTIONS: readonly string[] = [...SECTIONS, ...SNAPSHOT_SECTIONS];
 
 export interface AbArgs {
   bin: string;
@@ -23,6 +27,8 @@ export interface AbArgs {
   n: number;
   resourceReps: number;
   limit?: number;
+  /** A read-pages.json from an earlier run: read exactly these pages, in this order. */
+  pages?: string;
 }
 
 export function parseAbArgs(argv: string[]): AbArgs {
@@ -30,22 +36,23 @@ export function parseAbArgs(argv: string[]): AbArgs {
     args: argv,
     options: {
       "agent-browser-bin": { type: "string" }, out: { type: "string" }, gold: { type: "string" }, h2h: { type: "string" },
-      db: { type: "string" }, sections: { type: "string" }, n: { type: "string" }, "resource-reps": { type: "string" }, limit: { type: "string" },
+      db: { type: "string" }, sections: { type: "string" }, n: { type: "string" }, "resource-reps": { type: "string" }, limit: { type: "string" }, pages: { type: "string" },
     },
   });
   if (!values["agent-browser-bin"]) throw new Error("--agent-browser-bin <path to the agent-browser binary> is required");
   if (!values.out) throw new Error("--out <results dir> is required");
   const exp = join(homedir(), "Stash/hypercrawl-exp");
   const gold = values.gold ?? join(exp, "dev/gold.json");
-  if (/(^|\/)holdout(\/|$)/.test(resolve(gold))) throw new Error("--gold: this bench uses dev data only, never holdout");
+  if (isHoldoutPath(resolve(gold))) throw new Error("--gold: this bench uses dev data only, never holdout");
   const sections = (values.sections ?? SECTIONS.join(",")).split(",").map((x) => x.trim()) as Section[];
-  for (const s of sections) if (!SECTIONS.includes(s)) throw new Error(`unknown section ${s} (one of ${SECTIONS.join(", ")})`);
+  for (const s of sections) if (!ALL_SECTIONS.includes(s)) throw new Error(`unknown section ${s} (one of ${ALL_SECTIONS.join(", ")})`);
   return {
     bin: values["agent-browser-bin"], out: values.out, gold,
     h2h: values.h2h ?? join(exp, "phase7/w3-headtohead/router.jsonl"),
     db: values.db ?? "postgresql://hc@127.0.0.1:54329/arm_ab",
     sections, n: Number(values.n ?? 64), resourceReps: Number(values["resource-reps"] ?? 5),
     ...(values.limit ? { limit: Number(values.limit) } : {}),
+    ...(values.pages ? { pages: values.pages } : {}),
   };
 }
 

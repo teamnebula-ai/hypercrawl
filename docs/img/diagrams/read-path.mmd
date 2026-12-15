@@ -1,0 +1,19 @@
+flowchart TD
+    IN["hypercrawl_read url"] --> EG{"Egress guard<br/>public address?"}
+    EG -- no --> X1["Refused"]
+    EG -- yes --> FF{"Plain fetch first<br/>eligible?"}
+    FF -- yes --> PF["One plain GET<br/>(no browser)"]
+    PF --> J{"Real page?<br/>≥ 400 chars of main text,<br/>not a block or shell"}
+    J -- yes --> MD
+    J -- no --> RD
+    FF -- no --> RD["Render in a real browser<br/>Playwright or Puppeteer, stealth,<br/>wait out JS challenges"]
+    RD --> CL{"Classify the body"}
+    CL -- "empty or app shell" --> RT["Retry once,<br/>waiting for full load"] --> CL2{"Classify again"}
+    CL2 -- content --> MD
+    CL2 -- "still no content" --> ERR
+    CL -- content --> MD["Markdown<br/>main content only"]
+    CL -- "blocked / challenge" --> ESC["Escalation ladder (opt-in):<br/>CAPTCHA solver → residential proxy<br/>→ managed unblocker"]
+    ESC -- "got through" --> MD
+    ESC -- "still blocked" --> ERR
+    CL -- "sign-in wall" --> ERR["Typed error, not junk text<br/>BLOCKED_403 · BLOCKED_429 · CHALLENGE<br/>AUTH_WALL · APP_SHELL · EMPTY · UNREACHABLE"]
+    MD --> OUT["Markdown + _meta.via<br/>(fetch or render)"]

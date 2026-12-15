@@ -76,4 +76,13 @@ describe("renderAbReport", () => {
     expect(md).toMatch(/\| hypercrawl \| 2 \| 925 /);
     expect(md).toContain("- a note");
   });
+
+  it("pairs each further HyperCrawl form against HyperCrawl markdown, with read keys", () => {
+    const rows = reads().concat(reads().filter((r) => r.system === "hypercrawl").map((r) => ({ ...r, form: "snapshot", tokens: 400, chars: 1600, keys: r.keys === null ? null : !r.keys })));
+    const md2 = renderAbReport({ reads: rows, actions: [], bot: [], resources: [], meta: {}, notes: [] });
+    expect(md2).toMatch(/\| hypercrawl \| snapshot \| 7 \|/);
+    expect(md2).toMatch(/hypercrawl snapshot − agent-browser snapshot-i \| 6 \|/);
+    expect(md2).toContain("### Paired differences between HyperCrawl forms");
+    expect(md2).toMatch(/hypercrawl snapshot − hypercrawl markdown \| 6 \| -?\d+ \[[-\d]+, [-\d]+\] \| -600 \[-600, -600\] \| [-\d.]+ \[[-\d.]+, [-\d.]+\] \(7\) \| [-\d.]+ \[[-\d.]+, [-\d.]+\] \(7\) \|/);
+  });
 });

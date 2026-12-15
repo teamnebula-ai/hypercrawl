@@ -1,7 +1,18 @@
 /** HTTPS delivery pinned to caller-vetted DNS answers under one deadline. */
-import { Agent, fetch as undiciFetch } from "undici";
+import { createRequire } from "node:module";
+import type * as Undici from "undici";
 import type { LookupFunction } from "node:net";
 import type { ResolvedWebhookAddress } from "./webhook-url-guard.js";
+
+// undici is required on first delivery, not at import: it is ~110 modules and most
+// processes that import the registry never deliver a webhook. The literal require() keeps
+// a bundled (CommonJS) build bundling it; the ESM sources resolve it from this file.
+let undiciMod: typeof Undici | undefined;
+function undici(): typeof Undici {
+  undiciMod ??= (typeof require === "function" ? require("undici") : createRequire(import.meta.url)("undici")) as typeof Undici;
+  return undiciMod;
+}
+const undiciFetch = ((...args: Parameters<typeof Undici.fetch>) => undici().fetch(...args)) as typeof Undici.fetch;
 
 export interface DeliveryResponse {
   status: number;
@@ -38,7 +49,7 @@ export function createPinnedLookup(target: ResolvedWebhookAddress): LookupFuncti
 /** Keep hostname/SNI while trying vetted addresses under the caller's signal. */
 export function createPinnedDeliveryFetch(
   fetchImpl: PinnedFetchImpl = undiciFetch as unknown as PinnedFetchImpl,
-  createAgent: PinnedAgentFactory = (target) => new Agent({
+  createAgent: PinnedAgentFactory = (target) => new (undici().Agent)({
     connect: { lookup: createPinnedLookup(target) },
   }),
 ): DeliveryFetch {

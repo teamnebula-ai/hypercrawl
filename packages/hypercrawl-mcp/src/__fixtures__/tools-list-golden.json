@@ -1,0 +1,5700 @@
+{
+ "verbs": {
+  "tools": [
+   {
+    "name": "hypercrawl_linkedin_read",
+    "description": "Read a LinkedIn page (feed, profile, company, people search, jobs) through the Collector or the tenant's server profile. Profiles add connectionsUrl; people search adds people[]; job pages add job.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "description": "Defaults to https://www.linkedin.com/feed/.",
+       "type": "string",
+       "format": "uri"
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_read",
+    "description": "Pages as markdown. mode=page (default): url, rendered only when needed; actions run first; includeData adds embedded JSON; public=true: anonymous HTTP GET only. mode=site: crawl from url (track=true diffs with the last crawl). LinkedIn: hypercrawl_linkedin_read.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string"
+      },
+      "mode": {
+       "type": "string",
+       "enum": [
+        "page",
+        "site"
+       ]
+      },
+      "public": {
+       "type": "boolean"
+      },
+      "format": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "html"
+       ]
+      },
+      "waitUntil": {
+       "type": "string",
+       "enum": [
+        "load",
+        "domcontentloaded",
+        "networkidle"
+       ]
+      },
+      "actions": {
+       "description": "[{type:click|fill|waitForSelector, selector, value?}|{type:waitForTimeout, ms}]",
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": {}
+       }
+      },
+      "includeData": {
+       "type": "boolean"
+      },
+      "fetchFirst": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "maxPages": {
+       "type": "number"
+      },
+      "maxDepth": {
+       "type": "number"
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "number"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": {}
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "openWorldHint": true
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_data",
+    "description": "Structured data. action=get (default): cheapest first (API replay, embedded JSON, markdown); learn=true records the data API. acquire: full ladder (learned tool, agent, vision) within maxUsd. extract: run learned tool (domain, tool). generate: learn tools for url (LLM; public=true: anonymous). inspect: page structure. quality: check domain's tools on url. platform: platform+capability records. site: data across a site.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "get",
+        "acquire",
+        "extract",
+        "generate",
+        "inspect",
+        "quality",
+        "platform",
+        "site"
+       ]
+      },
+      "url": {
+       "type": "string"
+      },
+      "needle": {
+       "type": "string",
+       "description": "Substring expected in the data"
+      },
+      "learn": {
+       "type": "boolean"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "maxSlotSeconds": {
+       "type": "number"
+      },
+      "fetchFirst": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "domain": {
+       "type": "string"
+      },
+      "tool": {
+       "type": "string"
+      },
+      "public": {
+       "type": "boolean"
+      },
+      "maxChars": {
+       "type": "number"
+      },
+      "platform": {
+       "type": "string",
+       "description": "e.g. reddit"
+      },
+      "capability": {
+       "type": "string",
+       "enum": [
+        "profile",
+        "posts",
+        "events",
+        "guests",
+        "search",
+        "comments",
+        "company",
+        "followers"
+       ]
+      },
+      "input": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "limit": {
+       "type": "number"
+      },
+      "purpose": {
+       "type": "string",
+       "description": "On X, say if you need older history"
+      },
+      "maxPages": {
+       "type": "number"
+      },
+      "maxDepth": {
+       "type": "number"
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "number"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_act",
+    "description": "Act on a site. Browser steps need sessionId from hypercrawl_session action=open; snapshot lists elements with refs. agent: an LLM drives a browser from url toward goal. apply: fill a form from profile; DRY-RUN unless confirm:true, which needs idempotencyKey; so is script (scriptId, inputs; author:true first). A keyed call runs once; repeats return the first result.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "navigate",
+        "click",
+        "type",
+        "select",
+        "scroll",
+        "key",
+        "upload",
+        "download",
+        "screenshot",
+        "tab_open",
+        "tab_close",
+        "snapshot",
+        "agent",
+        "apply",
+        "script"
+       ]
+      },
+      "sessionId": {
+       "type": "string"
+      },
+      "url": {
+       "type": "string"
+      },
+      "waitUntil": {
+       "type": "string",
+       "enum": [
+        "load",
+        "domcontentloaded",
+        "networkidle"
+       ]
+      },
+      "ref": {
+       "type": "string"
+      },
+      "selector": {
+       "type": "string"
+      },
+      "role": {
+       "type": "string"
+      },
+      "text": {
+       "type": "string"
+      },
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      },
+      "clear": {
+       "type": "boolean"
+      },
+      "submit": {
+       "type": "boolean"
+      },
+      "value": {
+       "type": "string"
+      },
+      "key": {
+       "type": "string",
+       "description": "e.g. Enter"
+      },
+      "direction": {
+       "type": "string",
+       "enum": [
+        "up",
+        "down"
+       ]
+      },
+      "amount": {
+       "type": "number"
+      },
+      "paths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "filename": {
+       "type": "string"
+      },
+      "index": {
+       "type": "number"
+      },
+      "script": {
+       "type": "string"
+      },
+      "arg": {},
+      "goal": {
+       "type": "string"
+      },
+      "driver": {
+       "type": "string",
+       "enum": [
+        "dom",
+        "vision"
+       ]
+      },
+      "schema": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "allowDomains": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "allowActions": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "maxSteps": {
+       "type": "number"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "snapshot": {
+       "type": "string",
+       "enum": [
+        "aria",
+        "dom"
+       ]
+      },
+      "profile": {
+       "type": "object",
+       "additionalProperties": {},
+       "description": "{fields, answers?}"
+      },
+      "context": {
+       "type": "string"
+      },
+      "storageState": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "confirm": {
+       "type": "boolean"
+      },
+      "scriptId": {
+       "type": "string"
+      },
+      "inputs": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "author": {
+       "type": "boolean"
+      },
+      "idempotencyKey": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      }
+     },
+     "required": [
+      "action"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_find",
+    "description": "Discover URLs. action=search (default): web search for query; scrape=true also reads each result. map: a site's URLs from url. platform: search a platform (platform, query or input).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "search",
+        "map",
+        "platform"
+       ]
+      },
+      "query": {
+       "type": "string"
+      },
+      "context": {
+       "type": "string"
+      },
+      "provider": {
+       "type": "string",
+       "enum": [
+        "duckduckgo",
+        "bing",
+        "brave",
+        "searxng",
+        "serper"
+       ]
+      },
+      "searxngBaseUrl": {
+       "type": "string"
+      },
+      "maxResults": {
+       "type": "number"
+      },
+      "maxAttempts": {
+       "type": "number"
+      },
+      "scrape": {
+       "type": "boolean"
+      },
+      "url": {
+       "type": "string"
+      },
+      "maxPages": {
+       "type": "number"
+      },
+      "maxDepth": {
+       "type": "number"
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "number"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "platform": {
+       "type": "string"
+      },
+      "input": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "limit": {
+       "type": "number"
+      },
+      "purpose": {
+       "type": "string"
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_session",
+    "description": "Logins and browsers. kind=login (per domain), account (platform pool; implied by label) or browser. save: domain+sessionId captures an open browser, or platform+label. check: cookie access (no values). login_start (platform, label): liveUrl for a person. open (url, authDomain) returns sessionId.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "list",
+        "save",
+        "delete",
+        "check",
+        "login_start",
+        "login_status",
+        "verify",
+        "open",
+        "close",
+        "tabs"
+       ]
+      },
+      "kind": {
+       "type": "string",
+       "enum": [
+        "login",
+        "account",
+        "browser"
+       ]
+      },
+      "domain": {
+       "type": "string"
+      },
+      "sessionId": {
+       "type": "string"
+      },
+      "platform": {
+       "type": "string"
+      },
+      "label": {
+       "type": "string"
+      },
+      "proxy": {
+       "type": "string"
+      },
+      "loginId": {
+       "type": "string"
+      },
+      "url": {
+       "type": "string"
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "authDomain": {
+       "type": "string"
+      },
+      "storageState": {
+       "type": "object",
+       "additionalProperties": {}
+      }
+     },
+     "required": [
+      "action"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_watch",
+    "description": "Recurring work. type=schedule (cron, run kind+input; scheduleId), webhook (url on run.succeeded|run.failed, secret; webhookId) or track (streams from hypercrawl_read mode=site track=true; stream; get is track only). type is implied by the id.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "list",
+        "get",
+        "delete"
+       ]
+      },
+      "type": {
+       "type": "string",
+       "enum": [
+        "schedule",
+        "webhook",
+        "track"
+       ]
+      },
+      "cron": {
+       "type": "string"
+      },
+      "kind": {
+       "type": "string",
+       "description": "Run kind, e.g. crawl"
+      },
+      "input": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "timezone": {
+       "type": "string"
+      },
+      "enabled": {
+       "type": "boolean"
+      },
+      "event": {
+       "type": "string",
+       "enum": [
+        "run.succeeded",
+        "run.failed"
+       ]
+      },
+      "url": {
+       "type": "string"
+      },
+      "secret": {
+       "type": "string"
+      },
+      "scheduleId": {
+       "type": "string"
+      },
+      "webhookId": {
+       "type": "string"
+      },
+      "stream": {
+       "type": "string"
+      },
+      "limit": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "action"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_status",
+    "description": "Read-only state. action=server (default): version. setup: configured capabilities. metrics, events, speed: telemetry. scripts: action scripts. tools: learned extract tools; tool: one (domain, tool).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "server",
+        "setup",
+        "metrics",
+        "events",
+        "speed",
+        "scripts",
+        "tools",
+        "tool"
+       ]
+      },
+      "domain": {
+       "type": "string"
+      },
+      "tool": {
+       "type": "string"
+      },
+      "url_pattern": {
+       "type": "string"
+      },
+      "limit": {
+       "type": "number"
+      }
+     }
+    },
+    "annotations": {
+     "readOnlyHint": true
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   }
+  ]
+ },
+ "legacy": {
+  "tools": [
+   {
+    "name": "hypercrawl_browser_open",
+    "description": "Open a persistent browser session; returns sessionId for the other hypercrawl_browser_* tools. url, authDomain (stored login) or storageState (inline). Close when done.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "description": "Navigate here immediately after opening.",
+       "type": "string",
+       "format": "uri"
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "proxy": {
+       "type": "string"
+      },
+      "authDomain": {
+       "description": "Stored session host; refuses a missing or unavailable session before opening.",
+       "type": "string",
+       "minLength": 1
+      },
+      "storageState": {
+       "description": "Inline Playwright state; takes precedence over host or URL lookup and needs no database.",
+       "type": "object",
+       "properties": {
+        "cookies": {
+         "default": [],
+         "type": "array",
+         "items": {}
+        },
+        "origins": {
+         "default": [],
+         "type": "array",
+         "items": {}
+        }
+       },
+       "additionalProperties": {}
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_close",
+    "description": "Close a browser session and release its Chromium context.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_list",
+    "description": "List open browser sessions with their current URL and idle time.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_navigate",
+    "description": "Navigate a session's active tab to a URL.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "waitUntil": {
+       "type": "string",
+       "enum": [
+        "load",
+        "domcontentloaded",
+        "networkidle"
+       ]
+      }
+     },
+     "required": [
+      "sessionId",
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_click",
+    "description": "Click an element. Target by `ref` (from hypercrawl_browser {action:\"read_page\"}), `selector`, or role+text. Refs are the most reliable across re-renders.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "ref": {
+       "type": "string"
+      },
+      "selector": {
+       "type": "string"
+      },
+      "role": {
+       "type": "string"
+      },
+      "text": {
+       "type": "string"
+      },
+      "x": {
+       "type": "number",
+       "minimum": 0
+      },
+      "y": {
+       "type": "number",
+       "minimum": 0
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_type",
+    "description": "Type text into an element (replaces the value; clear:false appends keystrokes). submit presses Enter.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "text": {
+       "type": "string"
+      },
+      "ref": {
+       "type": "string"
+      },
+      "selector": {
+       "type": "string"
+      },
+      "clear": {
+       "type": "boolean"
+      },
+      "submit": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "sessionId",
+      "text"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_upload",
+    "description": "Attach files to an <input type=\"file\"> (selector). Paths must be absolute and inside HYPERCRAWL_UPLOAD_ROOT.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "selector": {
+       "type": "string"
+      },
+      "paths": {
+       "minItems": 1,
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     },
+     "required": [
+      "sessionId",
+      "selector",
+      "paths"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_select",
+    "description": "Choose an option in a <select> dropdown by its value.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "selector": {
+       "type": "string"
+      },
+      "value": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "sessionId",
+      "selector",
+      "value"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_scroll",
+    "description": "Scroll the page up or down. The driver scrolls the page itself, so there is no element target and no horizontal axis.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "direction": {
+       "description": "Defaults to down.",
+       "type": "string",
+       "enum": [
+        "up",
+        "down"
+       ]
+      },
+      "amount": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_key",
+    "description": "Press a key (Enter, Tab, Escape, ArrowDown, …).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "key": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "sessionId",
+      "key"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_screenshot",
+    "description": "Capture a PNG of the session's current viewport.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_read_page",
+    "description": "List the page's interactive elements with stable refs for click/type.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_download",
+    "description": "Fetch a URL from inside the session so its cookies apply, and report the byte count.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "filename": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "sessionId",
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_tab_open",
+    "description": "Open a new tab in the session and make it active.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "url": {
+       "type": "string",
+       "format": "uri"
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_tab_list",
+    "description": "List the session's open tabs, flagging the active one.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_tab_close",
+    "description": "Close a tab by index. Will not close the last remaining tab.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "index": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      }
+     },
+     "required": [
+      "sessionId",
+      "index"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_linkedin_read",
+    "description": "Read a LinkedIn page (feed, profile, company, people search, jobs) through the Collector or the tenant's server profile. Profiles add connectionsUrl; people search adds people[]; job pages add job.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "description": "Defaults to https://www.linkedin.com/feed/.",
+       "type": "string",
+       "format": "uri"
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_auth_save",
+    "description": "Store the logged-in session for a domain (from the Collector, or from an open browser with sessionId).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "description": "Bare domain, e.g. instagram.com; LinkedIn uses hypercrawl_linkedin_read"
+      },
+      "sessionId": {
+       "description": "Owned browser where the user completed login.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "domain"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_auth_list",
+    "description": "List stored sessions: account, saved time, and failedAt when a crawl last hit a login page.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_auth_delete",
+    "description": "Delete the stored authenticated session for exactly one domain, so later crawls of it run logged out. Fails, rather than reporting success, when no session is stored for it.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Bare domain, as hypercrawl_auth_list shows it"
+      }
+     },
+     "required": [
+      "domain"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_account_remove",
+    "description": "Retire one account from the per-platform account pool (for example a permanently banned one). Its stored session and proxy pin are deleted. Fails, rather than reporting success, when no account has that platform and label.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Platform id, as hypercrawl_account_list shows it"
+      },
+      "label": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Account label, as hypercrawl_account_list shows it"
+      }
+     },
+     "required": [
+      "platform",
+      "label"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_account_save",
+    "description": "Enroll a logged-in Collector session into the per-platform account pool, pinned to a sticky proxy.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "type": "string",
+       "description": "Platform id: instagram | x | facebook | tiktok (LinkedIn uses hypercrawl_linkedin_read)"
+      },
+      "label": {
+       "type": "string",
+       "description": "Label distinguishing accounts of the same platform, e.g. burner-1"
+      },
+      "proxy": {
+       "description": "Sticky residential exit URL to pin this account to",
+       "type": "string"
+      },
+      "domain": {
+       "description": "Override the capture domain (defaults to the platform's)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "platform",
+      "label"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_auth_login_start",
+    "description": "Start a guided login: returns a private liveUrl (10 min) where a person logs in on a server browser; the session is saved to the account pool. Poll hypercrawl_auth_login_status.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "type": "string",
+       "description": "Platform id: x | linkedin | instagram | facebook | tiktok"
+      },
+      "label": {
+       "type": "string",
+       "description": "Label for this account in the pool, e.g. alice"
+      }
+     },
+     "required": [
+      "platform",
+      "label"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_auth_login_status",
+    "description": "Report a guided login's state: waiting (link open, not logged in yet), saved (session is in the account pool), failed (with the reason), or expired.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "loginId": {
+       "type": "string",
+       "description": "loginId from hypercrawl_auth_login_start"
+      }
+     },
+     "required": [
+      "loginId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_account_list",
+    "description": "List the pooled accounts (per platform), with each account's health, ban count, cooldown, and pinned proxy.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_account_verify",
+    "description": "Live-check a pooled account's session and record its health.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "type": "string",
+       "description": "Platform id, e.g. instagram"
+      },
+      "label": {
+       "type": "string",
+       "description": "The account label to verify"
+      }
+     },
+     "required": [
+      "platform",
+      "label"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_analyze",
+    "description": "Report a page's structure without extracting from it: a reduced DOM (interactive and content-bearing elements only) plus a structural digest. Use this to decide what is worth generating a tool for before calling hypercrawl_extract {action:\"generate\"}.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "maxChars": {
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_quality",
+    "description": "Score a generated tool's extraction quality on a page.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "domain": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "url",
+      "domain"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_metrics",
+    "description": "Aggregate acquisition metrics for this process: per-rung success rate, cost, and latency. Use it to see which ladder rung is actually carrying traffic and what it costs.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_events",
+    "description": "Recent acquisition records (url, rung, outcome, cost) and session.saved notices.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "limit": {
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 500
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_speed",
+    "description": "Slot-second percentiles per ladder rung across retained acquisitions.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_setup",
+    "description": "Report which capabilities are configured and which lack a credential.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_map",
+    "description": "Discover a site's URLs (sitemap, then links; same-origin by default). Returns {urls, count, stoppedReason}.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "maxPages": {
+       "description": "Max pages fetched; also caps the returned URL list. Default 50.",
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "maxDepth": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "description": "Pathname patterns to keep. No `*` = that path and everything under it (\"/docs/\"); with `*` = anchored glob (\"/blog/*.html\").",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "description": "Pathname patterns to drop, same syntax as includePaths; exclude wins.",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "backend": {
+       "type": "string",
+       "const": "playwright"
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_crawl_site",
+    "description": "Crawl a site from url (scope like hypercrawl_map). intent=markdown (default) returns each page's markdown; intent=data runs acquire per page within a total maxUsd/maxSlotSeconds. previousHashes or track=true classify pages new/unchanged/changed. Returns {pages, count, stoppedReason, removed?, tracking?}.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "maxPages": {
+       "description": "Max pages fetched; also caps the returned URL list. Default 50.",
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "maxDepth": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "description": "Pathname patterns to keep. No `*` = that path and everything under it (\"/docs/\"); with `*` = anchored glob (\"/blog/*.html\").",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "description": "Pathname patterns to drop, same syntax as includePaths; exclude wins.",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "backend": {
+       "type": "string",
+       "const": "playwright"
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "intent": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "data"
+       ]
+      },
+      "needle": {
+       "type": "string"
+      },
+      "maxUsd": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      },
+      "maxSlotSeconds": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_track_list",
+    "description": "List this tenant's change-tracking streams (from crawl_site track:true): seed URL, page count and last update, newest first.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_track_get",
+    "description": "Show one change-tracking stream's baseline: seed URL, intent, page count, last update and its {url: hash} map (first 100 URLs when larger; truncated is then true). Fails when the stream does not exist.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "stream": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Stream key, as shown by hypercrawl_track_list (the crawl's trackAs, or its default key)."
+      }
+     },
+     "required": [
+      "stream"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_track_delete",
+    "description": "Delete one change-tracking stream's baseline. The next track:true crawl of it starts fresh. Fails when the stream does not exist.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "stream": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Stream key, as shown by hypercrawl_track_list (the crawl's trackAs, or its default key)."
+      }
+     },
+     "required": [
+      "stream"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_crawl_public",
+    "description": "Read one anonymous public page as markdown with a bounded HTTP GET (no browser, no sessions).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "maxLength": 2048,
+       "format": "uri"
+      }
+     },
+     "required": [
+      "url"
+     ],
+     "additionalProperties": false
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": true
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_tools",
+    "description": "List generated site tools in the registry, optionally filtered by domain.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string"
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_tool_get",
+    "description": "Show one generated site tool in full: its template (domain, URL pattern, version, hit count, timestamps) and definition (fields and selectors, or the saved API request with credential headers redacted).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "minLength": 1
+      },
+      "tool": {
+       "type": "string",
+       "minLength": 1
+      },
+      "url_pattern": {
+       "description": "Only needed when the tool name exists in more than one template.",
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "domain",
+      "tool"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_tool_delete",
+    "description": "Delete one generated site tool. Other tools in the same template are kept; the template row is removed when this was its last tool. Fails when the tool does not exist.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "minLength": 1
+      },
+      "tool": {
+       "type": "string",
+       "minLength": 1
+      },
+      "url_pattern": {
+       "description": "Only needed when the tool name exists in more than one template.",
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "domain",
+      "tool"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_tool_rename",
+    "description": "Rename one generated site tool. Fails when the tool does not exist or the new name is taken for that domain.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "minLength": 1
+      },
+      "tool": {
+       "type": "string",
+       "minLength": 1
+      },
+      "url_pattern": {
+       "description": "Only needed when the tool name exists in more than one template.",
+       "type": "string",
+       "minLength": 1
+      },
+      "new_name": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "domain",
+      "tool",
+      "new_name"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_generate_public",
+    "description": "Generate extract tools from one anonymous public page (bounded HTTP GET, LLM) and save them to the registry.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "maxLength": 2048,
+       "format": "uri"
+      }
+     },
+     "required": [
+      "url"
+     ],
+     "additionalProperties": false
+    },
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_generate",
+    "description": "Generate reusable scraping tools for a URL's site using the configured LLM, and save them to the registry. public=true is hypercrawl_generate_public (anonymous bounded GET, extract-only tools).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "public": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_cookie_sync",
+    "description": "Check cookie access for a domain (Collector first, else stored session age). Never returns values.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "domain"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_apply",
+    "description": "Fill a web form from profile {fields, answers?}. Dry-run by default: returns a preview and does NOT submit. Submits only with confirm:true.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "profile": {
+       "type": "object",
+       "properties": {
+        "fields": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         }
+        },
+        "answers": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "question": {
+            "type": "string"
+           },
+           "answer": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "question",
+           "answer"
+          ]
+         }
+        }
+       },
+       "required": [
+        "fields"
+       ]
+      },
+      "context": {
+       "type": "string"
+      },
+      "confirm": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "driver": {
+       "type": "string",
+       "enum": [
+        "dom",
+        "vision"
+       ]
+      },
+      "storageState": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "maxSteps": {
+       "type": "number"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "idempotencyKey": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      }
+     },
+     "required": [
+      "url",
+      "profile"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_crawl",
+    "description": "Read web pages as markdown. mode=page (default): one page, fetched plainly first and rendered only when needed (fetchFirst=false always renders); actions drive it first, includeData adds embedded JSON. mode=public: anonymous HTTP GET only. mode=site: crawl many pages (intent=data runs acquire per page; track=true diffs against the last crawl). mode=map: URLs only.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string"
+      },
+      "mode": {
+       "type": "string",
+       "enum": [
+        "page",
+        "public",
+        "site",
+        "map"
+       ]
+      },
+      "format": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "html"
+       ]
+      },
+      "waitUntil": {
+       "type": "string",
+       "enum": [
+        "load",
+        "domcontentloaded",
+        "networkidle"
+       ]
+      },
+      "actions": {
+       "description": "page: [{type:click|fill|waitForSelector, selector, value?} | {type:waitForTimeout, ms}]",
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": {}
+       }
+      },
+      "includeData": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchFirst": {
+       "type": "boolean"
+      },
+      "public": {
+       "type": "boolean",
+       "description": "page: same as mode=public"
+      },
+      "maxPages": {
+       "type": "number",
+       "description": "site/map: default 50"
+      },
+      "maxDepth": {
+       "type": "number"
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       },
+       "description": "Path prefixes, or anchored globs with *"
+      },
+      "excludePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "number"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "intent": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "data"
+       ]
+      },
+      "needle": {
+       "type": "string",
+       "description": "intent=data: substring expected in the data"
+      },
+      "maxUsd": {
+       "type": "number",
+       "description": "intent=data: total budget"
+      },
+      "maxSlotSeconds": {
+       "type": "number"
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "url"
+     ],
+     "additionalProperties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_acquire",
+    "description": "Get a page's data by climbing the full ladder (data waterfall, learned tool, DOM agent, vision, specialist) until a rung returns real data. Bounded by maxUsd/maxSlotSeconds. Returns data, tier, cost and per-rung attempts; blocked=true when nothing worked.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string"
+      },
+      "needle": {
+       "type": "string",
+       "description": "Substring expected in the data"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "maxSlotSeconds": {
+       "type": "number"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchFirst": {
+       "type": "boolean",
+       "description": "false renders without the plain fetch first"
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_extract",
+    "description": "Generated site tools. action=run (default): run tool on url. generate: make tools for url's site with the LLM (public=true: anonymous HTTP only). list, get, rename, delete manage the registry.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "run",
+        "generate",
+        "list",
+        "get",
+        "rename",
+        "delete"
+       ]
+      },
+      "url": {
+       "type": "string"
+      },
+      "domain": {
+       "type": "string"
+      },
+      "tool": {
+       "type": "string"
+      },
+      "url_pattern": {
+       "type": "string"
+      },
+      "new_name": {
+       "type": "string"
+      },
+      "public": {
+       "type": "boolean",
+       "description": "generate: anonymous HTTP fetch only"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_agent",
+    "description": "Let an LLM drive a browser toward a goal from url, within allowDomains and maxSteps/maxUsd. driver=dom (default, supports schema/allowActions) or vision (screenshots, for canvas-like UIs). snapshot=aria reads pages as a compact accessibility tree with refs (dom driver).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string"
+      },
+      "goal": {
+       "type": "string"
+      },
+      "driver": {
+       "type": "string",
+       "enum": [
+        "dom",
+        "vision"
+       ]
+      },
+      "schema": {
+       "type": "object",
+       "additionalProperties": {},
+       "description": "JSON schema for the returned data"
+      },
+      "allowDomains": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "allowActions": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "maxSteps": {
+       "type": "number"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "snapshot": {
+       "type": "string",
+       "enum": [
+        "aria",
+        "dom"
+       ]
+      }
+     },
+     "required": [
+      "url",
+      "goal"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_search",
+    "description": "Web search. Returns {results:[{url,title,snippet}], count}; blocked=true when the engine served a challenge. Falls back across engines. scrape=true also returns each result as markdown.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "query": {
+       "type": "string"
+      },
+      "context": {
+       "type": "string",
+       "description": "Disambiguation hint, max 2000 chars"
+      },
+      "provider": {
+       "type": "string",
+       "enum": [
+        "duckduckgo",
+        "bing",
+        "brave",
+        "searxng",
+        "serper"
+       ]
+      },
+      "searxngBaseUrl": {
+       "type": "string"
+      },
+      "maxResults": {
+       "type": "number"
+      },
+      "maxAttempts": {
+       "type": "number"
+      },
+      "scrape": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "const": "playwright"
+      },
+      "headless": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "query"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_platform",
+    "description": "Structured records from a supported platform (reddit, x, instagram, ...) by capability, e.g. {platform:'reddit', capability:'search', input:{q}}; or pass url. LinkedIn: hypercrawl_linkedin_read.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "type": "string"
+      },
+      "capability": {
+       "type": "string",
+       "enum": [
+        "profile",
+        "posts",
+        "events",
+        "guests",
+        "search",
+        "comments",
+        "company",
+        "followers"
+       ]
+      },
+      "input": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "url": {
+       "type": "string"
+      },
+      "limit": {
+       "type": "number"
+      },
+      "purpose": {
+       "type": "string",
+       "description": "Why; on X, say if you need older history"
+      }
+     },
+     "required": [
+      "platform",
+      "capability"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_data",
+    "description": "Structured data. action=get (default): cheapest first (API replay, embedded JSON, markdown); learn=true records the data API. acquire: full ladder (learned tool, agent, vision) within maxUsd. extract: run learned tool (domain, tool). generate: learn tools for url (LLM; public=true: anonymous). inspect: page structure. quality: check domain's tools on url. platform: platform+capability records. site: data across a site.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "get",
+        "acquire",
+        "extract",
+        "generate",
+        "inspect",
+        "quality",
+        "platform",
+        "site"
+       ]
+      },
+      "url": {
+       "type": "string"
+      },
+      "needle": {
+       "type": "string",
+       "description": "Substring expected in the data"
+      },
+      "learn": {
+       "type": "boolean"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "maxSlotSeconds": {
+       "type": "number"
+      },
+      "fetchFirst": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "domain": {
+       "type": "string"
+      },
+      "tool": {
+       "type": "string"
+      },
+      "public": {
+       "type": "boolean"
+      },
+      "maxChars": {
+       "type": "number"
+      },
+      "platform": {
+       "type": "string",
+       "description": "e.g. reddit"
+      },
+      "capability": {
+       "type": "string",
+       "enum": [
+        "profile",
+        "posts",
+        "events",
+        "guests",
+        "search",
+        "comments",
+        "company",
+        "followers"
+       ]
+      },
+      "input": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "limit": {
+       "type": "number"
+      },
+      "purpose": {
+       "type": "string",
+       "description": "On X, say if you need older history"
+      },
+      "maxPages": {
+       "type": "number"
+      },
+      "maxDepth": {
+       "type": "number"
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "number"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_status",
+    "description": "Read-only state. action=server (default): version. setup: configured capabilities. metrics, events, speed: telemetry. scripts: action scripts. tools: learned extract tools; tool: one (domain, tool).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "server",
+        "setup",
+        "metrics",
+        "events",
+        "speed",
+        "scripts",
+        "tools",
+        "tool"
+       ]
+      },
+      "domain": {
+       "type": "string"
+      },
+      "tool": {
+       "type": "string"
+      },
+      "url_pattern": {
+       "type": "string"
+      },
+      "limit": {
+       "type": "number"
+      }
+     }
+    },
+    "annotations": {
+     "readOnlyHint": true
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   }
+  ]
+ },
+ "all": {
+  "tools": [
+   {
+    "name": "hypercrawl_browser_open",
+    "description": "Open a persistent browser session; returns sessionId for the other hypercrawl_browser_* tools. url, authDomain (stored login) or storageState (inline). Close when done.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "description": "Navigate here immediately after opening.",
+       "type": "string",
+       "format": "uri"
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "proxy": {
+       "type": "string"
+      },
+      "authDomain": {
+       "description": "Stored session host; refuses a missing or unavailable session before opening.",
+       "type": "string",
+       "minLength": 1
+      },
+      "storageState": {
+       "description": "Inline Playwright state; takes precedence over host or URL lookup and needs no database.",
+       "type": "object",
+       "properties": {
+        "cookies": {
+         "default": [],
+         "type": "array",
+         "items": {}
+        },
+        "origins": {
+         "default": [],
+         "type": "array",
+         "items": {}
+        }
+       },
+       "additionalProperties": {}
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_close",
+    "description": "Close a browser session and release its Chromium context.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_list",
+    "description": "List open browser sessions with their current URL and idle time.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_navigate",
+    "description": "Navigate a session's active tab to a URL.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "waitUntil": {
+       "type": "string",
+       "enum": [
+        "load",
+        "domcontentloaded",
+        "networkidle"
+       ]
+      }
+     },
+     "required": [
+      "sessionId",
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_click",
+    "description": "Click an element. Target by `ref` (from hypercrawl_browser {action:\"read_page\"}), `selector`, or role+text. Refs are the most reliable across re-renders.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "ref": {
+       "type": "string"
+      },
+      "selector": {
+       "type": "string"
+      },
+      "role": {
+       "type": "string"
+      },
+      "text": {
+       "type": "string"
+      },
+      "x": {
+       "type": "number",
+       "minimum": 0
+      },
+      "y": {
+       "type": "number",
+       "minimum": 0
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_type",
+    "description": "Type text into an element (replaces the value; clear:false appends keystrokes). submit presses Enter.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "text": {
+       "type": "string"
+      },
+      "ref": {
+       "type": "string"
+      },
+      "selector": {
+       "type": "string"
+      },
+      "clear": {
+       "type": "boolean"
+      },
+      "submit": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "sessionId",
+      "text"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_upload",
+    "description": "Attach files to an <input type=\"file\"> (selector). Paths must be absolute and inside HYPERCRAWL_UPLOAD_ROOT.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "selector": {
+       "type": "string"
+      },
+      "paths": {
+       "minItems": 1,
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     },
+     "required": [
+      "sessionId",
+      "selector",
+      "paths"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_select",
+    "description": "Choose an option in a <select> dropdown by its value.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "selector": {
+       "type": "string"
+      },
+      "value": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "sessionId",
+      "selector",
+      "value"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_scroll",
+    "description": "Scroll the page up or down. The driver scrolls the page itself, so there is no element target and no horizontal axis.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "direction": {
+       "description": "Defaults to down.",
+       "type": "string",
+       "enum": [
+        "up",
+        "down"
+       ]
+      },
+      "amount": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_key",
+    "description": "Press a key (Enter, Tab, Escape, ArrowDown, …).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "key": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "sessionId",
+      "key"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_screenshot",
+    "description": "Capture a PNG of the session's current viewport.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_read_page",
+    "description": "List the page's interactive elements with stable refs for click/type.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_download",
+    "description": "Fetch a URL from inside the session so its cookies apply, and report the byte count.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "filename": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "sessionId",
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_tab_open",
+    "description": "Open a new tab in the session and make it active.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "url": {
+       "type": "string",
+       "format": "uri"
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_tab_list",
+    "description": "List the session's open tabs, flagging the active one.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      }
+     },
+     "required": [
+      "sessionId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser_tab_close",
+    "description": "Close a tab by index. Will not close the last remaining tab.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_browser {action:\"open\"}."
+      },
+      "index": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      }
+     },
+     "required": [
+      "sessionId",
+      "index"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_linkedin_read",
+    "description": "Read a LinkedIn page (feed, profile, company, people search, jobs) through the Collector or the tenant's server profile. Profiles add connectionsUrl; people search adds people[]; job pages add job.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "description": "Defaults to https://www.linkedin.com/feed/.",
+       "type": "string",
+       "format": "uri"
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_auth_save",
+    "description": "Store the logged-in session for a domain (from the Collector, or from an open browser with sessionId).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "description": "Bare domain, e.g. instagram.com; LinkedIn uses hypercrawl_linkedin_read"
+      },
+      "sessionId": {
+       "description": "Owned browser where the user completed login.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "domain"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_auth_list",
+    "description": "List stored sessions: account, saved time, and failedAt when a crawl last hit a login page.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_auth_delete",
+    "description": "Delete the stored authenticated session for exactly one domain, so later crawls of it run logged out. Fails, rather than reporting success, when no session is stored for it.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Bare domain, as hypercrawl_auth_list shows it"
+      }
+     },
+     "required": [
+      "domain"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_account_remove",
+    "description": "Retire one account from the per-platform account pool (for example a permanently banned one). Its stored session and proxy pin are deleted. Fails, rather than reporting success, when no account has that platform and label.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Platform id, as hypercrawl_account_list shows it"
+      },
+      "label": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Account label, as hypercrawl_account_list shows it"
+      }
+     },
+     "required": [
+      "platform",
+      "label"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_account_save",
+    "description": "Enroll a logged-in Collector session into the per-platform account pool, pinned to a sticky proxy.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "type": "string",
+       "description": "Platform id: instagram | x | facebook | tiktok (LinkedIn uses hypercrawl_linkedin_read)"
+      },
+      "label": {
+       "type": "string",
+       "description": "Label distinguishing accounts of the same platform, e.g. burner-1"
+      },
+      "proxy": {
+       "description": "Sticky residential exit URL to pin this account to",
+       "type": "string"
+      },
+      "domain": {
+       "description": "Override the capture domain (defaults to the platform's)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "platform",
+      "label"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_auth_login_start",
+    "description": "Start a guided login: returns a private liveUrl (10 min) where a person logs in on a server browser; the session is saved to the account pool. Poll hypercrawl_auth_login_status.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "type": "string",
+       "description": "Platform id: x | linkedin | instagram | facebook | tiktok"
+      },
+      "label": {
+       "type": "string",
+       "description": "Label for this account in the pool, e.g. alice"
+      }
+     },
+     "required": [
+      "platform",
+      "label"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_auth_login_status",
+    "description": "Report a guided login's state: waiting (link open, not logged in yet), saved (session is in the account pool), failed (with the reason), or expired.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "loginId": {
+       "type": "string",
+       "description": "loginId from hypercrawl_auth_login_start"
+      }
+     },
+     "required": [
+      "loginId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_account_list",
+    "description": "List the pooled accounts (per platform), with each account's health, ban count, cooldown, and pinned proxy.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_account_verify",
+    "description": "Live-check a pooled account's session and record its health.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "type": "string",
+       "description": "Platform id, e.g. instagram"
+      },
+      "label": {
+       "type": "string",
+       "description": "The account label to verify"
+      }
+     },
+     "required": [
+      "platform",
+      "label"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_analyze",
+    "description": "Report a page's structure without extracting from it: a reduced DOM (interactive and content-bearing elements only) plus a structural digest. Use this to decide what is worth generating a tool for before calling hypercrawl_extract {action:\"generate\"}.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "maxChars": {
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_quality",
+    "description": "Score a generated tool's extraction quality on a page.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "domain": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "url",
+      "domain"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_metrics",
+    "description": "Aggregate acquisition metrics for this process: per-rung success rate, cost, and latency. Use it to see which ladder rung is actually carrying traffic and what it costs.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_events",
+    "description": "Recent acquisition records (url, rung, outcome, cost) and session.saved notices.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "limit": {
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 500
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_speed",
+    "description": "Slot-second percentiles per ladder rung across retained acquisitions.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_setup",
+    "description": "Report which capabilities are configured and which lack a credential.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_map",
+    "description": "Discover a site's URLs (sitemap, then links; same-origin by default). Returns {urls, count, stoppedReason}.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "maxPages": {
+       "description": "Max pages fetched; also caps the returned URL list. Default 50.",
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "maxDepth": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "description": "Pathname patterns to keep. No `*` = that path and everything under it (\"/docs/\"); with `*` = anchored glob (\"/blog/*.html\").",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "description": "Pathname patterns to drop, same syntax as includePaths; exclude wins.",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "backend": {
+       "type": "string",
+       "const": "playwright"
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_crawl_site",
+    "description": "Crawl a site from url (scope like hypercrawl_map). intent=markdown (default) returns each page's markdown; intent=data runs acquire per page within a total maxUsd/maxSlotSeconds. previousHashes or track=true classify pages new/unchanged/changed. Returns {pages, count, stoppedReason, removed?, tracking?}.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "maxPages": {
+       "description": "Max pages fetched; also caps the returned URL list. Default 50.",
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "maxDepth": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "description": "Pathname patterns to keep. No `*` = that path and everything under it (\"/docs/\"); with `*` = anchored glob (\"/blog/*.html\").",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "description": "Pathname patterns to drop, same syntax as includePaths; exclude wins.",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "backend": {
+       "type": "string",
+       "const": "playwright"
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "intent": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "data"
+       ]
+      },
+      "needle": {
+       "type": "string"
+      },
+      "maxUsd": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      },
+      "maxSlotSeconds": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_track_list",
+    "description": "List this tenant's change-tracking streams (from crawl_site track:true): seed URL, page count and last update, newest first.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_track_get",
+    "description": "Show one change-tracking stream's baseline: seed URL, intent, page count, last update and its {url: hash} map (first 100 URLs when larger; truncated is then true). Fails when the stream does not exist.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "stream": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Stream key, as shown by hypercrawl_track_list (the crawl's trackAs, or its default key)."
+      }
+     },
+     "required": [
+      "stream"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_track_delete",
+    "description": "Delete one change-tracking stream's baseline. The next track:true crawl of it starts fresh. Fails when the stream does not exist.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "stream": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Stream key, as shown by hypercrawl_track_list (the crawl's trackAs, or its default key)."
+      }
+     },
+     "required": [
+      "stream"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_crawl_public",
+    "description": "Read one anonymous public page as markdown with a bounded HTTP GET (no browser, no sessions).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "maxLength": 2048,
+       "format": "uri"
+      }
+     },
+     "required": [
+      "url"
+     ],
+     "additionalProperties": false
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": true
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_tools",
+    "description": "List generated site tools in the registry, optionally filtered by domain.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string"
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_tool_get",
+    "description": "Show one generated site tool in full: its template (domain, URL pattern, version, hit count, timestamps) and definition (fields and selectors, or the saved API request with credential headers redacted).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "minLength": 1
+      },
+      "tool": {
+       "type": "string",
+       "minLength": 1
+      },
+      "url_pattern": {
+       "description": "Only needed when the tool name exists in more than one template.",
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "domain",
+      "tool"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_tool_delete",
+    "description": "Delete one generated site tool. Other tools in the same template are kept; the template row is removed when this was its last tool. Fails when the tool does not exist.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "minLength": 1
+      },
+      "tool": {
+       "type": "string",
+       "minLength": 1
+      },
+      "url_pattern": {
+       "description": "Only needed when the tool name exists in more than one template.",
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "domain",
+      "tool"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_tool_rename",
+    "description": "Rename one generated site tool. Fails when the tool does not exist or the new name is taken for that domain.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "minLength": 1
+      },
+      "tool": {
+       "type": "string",
+       "minLength": 1
+      },
+      "url_pattern": {
+       "description": "Only needed when the tool name exists in more than one template.",
+       "type": "string",
+       "minLength": 1
+      },
+      "new_name": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "domain",
+      "tool",
+      "new_name"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_generate_public",
+    "description": "Generate extract tools from one anonymous public page (bounded HTTP GET, LLM) and save them to the registry.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "maxLength": 2048,
+       "format": "uri"
+      }
+     },
+     "required": [
+      "url"
+     ],
+     "additionalProperties": false
+    },
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_generate",
+    "description": "Generate reusable scraping tools for a URL's site using the configured LLM, and save them to the registry. public=true is hypercrawl_generate_public (anonymous bounded GET, extract-only tools).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "public": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_cookie_sync",
+    "description": "Check cookie access for a domain (Collector first, else stored session age). Never returns values.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "domain"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_apply",
+    "description": "Fill a web form from profile {fields, answers?}. Dry-run by default: returns a preview and does NOT submit. Submits only with confirm:true.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "profile": {
+       "type": "object",
+       "properties": {
+        "fields": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         }
+        },
+        "answers": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "properties": {
+           "question": {
+            "type": "string"
+           },
+           "answer": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "question",
+           "answer"
+          ]
+         }
+        }
+       },
+       "required": [
+        "fields"
+       ]
+      },
+      "context": {
+       "type": "string"
+      },
+      "confirm": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "driver": {
+       "type": "string",
+       "enum": [
+        "dom",
+        "vision"
+       ]
+      },
+      "storageState": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "maxSteps": {
+       "type": "number"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "idempotencyKey": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      }
+     },
+     "required": [
+      "url",
+      "profile"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_script_list",
+    "description": "List the action scripts (library id, intent, site) and whether each is authored on this server, with its authored version and host. domain filters by the script's site (subdomains included).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "domain": {
+       "type": "string"
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_script_run",
+    "description": "Run a named action script (linkedin.post, x.post, x.reply, reddit.comment, reddit.post, form.contact, login.check) in an open browser session. DRY-RUN unless confirm:true. author:true first fingerprints the script's pages (navigation only; url = site base).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "sessionId": {
+       "type": "string",
+       "description": "Session id from hypercrawl_session action=open."
+      },
+      "scriptId": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      },
+      "inputs": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "confirm": {
+       "type": "boolean"
+      },
+      "idempotencyKey": {
+       "description": "Required with confirm:true (any unique string you reuse on retry).",
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      },
+      "author": {
+       "type": "boolean"
+      },
+      "url": {
+       "description": "author: the site base, e.g. https://x.com (defaults to the script's live site).",
+       "type": "string",
+       "format": "uri"
+      }
+     },
+     "required": [
+      "sessionId",
+      "scriptId"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_crawl",
+    "description": "Read web pages as markdown. mode=page (default): one page, fetched plainly first and rendered only when needed (fetchFirst=false always renders); actions drive it first, includeData adds embedded JSON. mode=public: anonymous HTTP GET only. mode=site: crawl many pages (intent=data runs acquire per page; track=true diffs against the last crawl). mode=map: URLs only.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string"
+      },
+      "mode": {
+       "type": "string",
+       "enum": [
+        "page",
+        "public",
+        "site",
+        "map"
+       ]
+      },
+      "format": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "html"
+       ]
+      },
+      "waitUntil": {
+       "type": "string",
+       "enum": [
+        "load",
+        "domcontentloaded",
+        "networkidle"
+       ]
+      },
+      "actions": {
+       "description": "page: [{type:click|fill|waitForSelector, selector, value?} | {type:waitForTimeout, ms}]",
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": {}
+       }
+      },
+      "includeData": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchFirst": {
+       "type": "boolean"
+      },
+      "public": {
+       "type": "boolean",
+       "description": "page: same as mode=public"
+      },
+      "maxPages": {
+       "type": "number",
+       "description": "site/map: default 50"
+      },
+      "maxDepth": {
+       "type": "number"
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       },
+       "description": "Path prefixes, or anchored globs with *"
+      },
+      "excludePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "number"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "intent": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "data"
+       ]
+      },
+      "needle": {
+       "type": "string",
+       "description": "intent=data: substring expected in the data"
+      },
+      "maxUsd": {
+       "type": "number",
+       "description": "intent=data: total budget"
+      },
+      "maxSlotSeconds": {
+       "type": "number"
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "url"
+     ],
+     "additionalProperties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_acquire",
+    "description": "Get a page's data by climbing the full ladder (data waterfall, learned tool, DOM agent, vision, specialist) until a rung returns real data. Bounded by maxUsd/maxSlotSeconds. Returns data, tier, cost and per-rung attempts; blocked=true when nothing worked.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string"
+      },
+      "needle": {
+       "type": "string",
+       "description": "Substring expected in the data"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "maxSlotSeconds": {
+       "type": "number"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchFirst": {
+       "type": "boolean",
+       "description": "false renders without the plain fetch first"
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_extract",
+    "description": "Generated site tools. action=run (default): run tool on url. generate: make tools for url's site with the LLM (public=true: anonymous HTTP only). list, get, rename, delete manage the registry.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "run",
+        "generate",
+        "list",
+        "get",
+        "rename",
+        "delete"
+       ]
+      },
+      "url": {
+       "type": "string"
+      },
+      "domain": {
+       "type": "string"
+      },
+      "tool": {
+       "type": "string"
+      },
+      "url_pattern": {
+       "type": "string"
+      },
+      "new_name": {
+       "type": "string"
+      },
+      "public": {
+       "type": "boolean",
+       "description": "generate: anonymous HTTP fetch only"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_agent",
+    "description": "Let an LLM drive a browser toward a goal from url, within allowDomains and maxSteps/maxUsd. driver=dom (default, supports schema/allowActions) or vision (screenshots, for canvas-like UIs). snapshot=aria reads pages as a compact accessibility tree with refs (dom driver).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string"
+      },
+      "goal": {
+       "type": "string"
+      },
+      "driver": {
+       "type": "string",
+       "enum": [
+        "dom",
+        "vision"
+       ]
+      },
+      "schema": {
+       "type": "object",
+       "additionalProperties": {},
+       "description": "JSON schema for the returned data"
+      },
+      "allowDomains": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "allowActions": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "maxSteps": {
+       "type": "number"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "snapshot": {
+       "type": "string",
+       "enum": [
+        "aria",
+        "dom"
+       ]
+      }
+     },
+     "required": [
+      "url",
+      "goal"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_search",
+    "description": "Web search. Returns {results:[{url,title,snippet}], count}; blocked=true when the engine served a challenge. Falls back across engines. scrape=true also returns each result as markdown.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "query": {
+       "type": "string"
+      },
+      "context": {
+       "type": "string",
+       "description": "Disambiguation hint, max 2000 chars"
+      },
+      "provider": {
+       "type": "string",
+       "enum": [
+        "duckduckgo",
+        "bing",
+        "brave",
+        "searxng",
+        "serper"
+       ]
+      },
+      "searxngBaseUrl": {
+       "type": "string"
+      },
+      "maxResults": {
+       "type": "number"
+      },
+      "maxAttempts": {
+       "type": "number"
+      },
+      "scrape": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "const": "playwright"
+      },
+      "headless": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "query"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_platform",
+    "description": "Structured records from a supported platform (reddit, x, instagram, ...) by capability, e.g. {platform:'reddit', capability:'search', input:{q}}; or pass url. LinkedIn: hypercrawl_linkedin_read.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "platform": {
+       "type": "string"
+      },
+      "capability": {
+       "type": "string",
+       "enum": [
+        "profile",
+        "posts",
+        "events",
+        "guests",
+        "search",
+        "comments",
+        "company",
+        "followers"
+       ]
+      },
+      "input": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "url": {
+       "type": "string"
+      },
+      "limit": {
+       "type": "number"
+      },
+      "purpose": {
+       "type": "string",
+       "description": "Why; on X, say if you need older history"
+      }
+     },
+     "required": [
+      "platform",
+      "capability"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_auth",
+    "description": "Saved logins. save (domain; sessionId = capture from an open browser), list, delete, cookies (check access, no values). login_start (platform, label) returns a liveUrl for a person to log in; login_status. account_save, account_list, account_verify, account_remove manage the account pool.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "save",
+        "list",
+        "delete",
+        "cookies",
+        "login_start",
+        "login_status",
+        "account_save",
+        "account_list",
+        "account_verify",
+        "account_remove"
+       ]
+      },
+      "domain": {
+       "type": "string"
+      },
+      "sessionId": {
+       "type": "string"
+      },
+      "platform": {
+       "type": "string"
+      },
+      "label": {
+       "type": "string"
+      },
+      "proxy": {
+       "type": "string"
+      },
+      "loginId": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "action"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_browser",
+    "description": "Drive a persistent browser session. open returns sessionId (url; authDomain or storageState for a login); every other action takes it. read_page lists elements with refs for click/type. Sessions are capped and idle-swept: close when done.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "open",
+        "close",
+        "list",
+        "navigate",
+        "click",
+        "type",
+        "upload",
+        "select",
+        "scroll",
+        "key",
+        "screenshot",
+        "read_page",
+        "download",
+        "tab_open",
+        "tab_list",
+        "tab_close"
+       ]
+      },
+      "sessionId": {
+       "type": "string"
+      },
+      "url": {
+       "type": "string"
+      },
+      "waitUntil": {
+       "type": "string",
+       "enum": [
+        "load",
+        "domcontentloaded",
+        "networkidle"
+       ]
+      },
+      "ref": {
+       "type": "string",
+       "description": "From read_page"
+      },
+      "selector": {
+       "type": "string"
+      },
+      "role": {
+       "type": "string"
+      },
+      "text": {
+       "type": "string"
+      },
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      },
+      "clear": {
+       "type": "boolean",
+       "description": "type: false appends keystrokes"
+      },
+      "submit": {
+       "type": "boolean"
+      },
+      "value": {
+       "type": "string",
+       "description": "select"
+      },
+      "key": {
+       "type": "string",
+       "description": "e.g. Enter"
+      },
+      "direction": {
+       "type": "string",
+       "enum": [
+        "up",
+        "down"
+       ]
+      },
+      "amount": {
+       "type": "number"
+      },
+      "paths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       },
+       "description": "upload: absolute paths"
+      },
+      "filename": {
+       "type": "string"
+      },
+      "index": {
+       "type": "number",
+       "description": "tab_close"
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "proxy": {
+       "type": "string"
+      },
+      "authDomain": {
+       "type": "string"
+      },
+      "storageState": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "script": {
+       "type": "string",
+       "description": "evaluate"
+      },
+      "arg": {}
+     },
+     "required": [
+      "action"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_read",
+    "description": "Pages as markdown. mode=page (default): url, rendered only when needed; actions run first; includeData adds embedded JSON; public=true: anonymous HTTP GET only. mode=site: crawl from url (track=true diffs with the last crawl). LinkedIn: hypercrawl_linkedin_read.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string"
+      },
+      "mode": {
+       "type": "string",
+       "enum": [
+        "page",
+        "site"
+       ]
+      },
+      "public": {
+       "type": "boolean"
+      },
+      "format": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "html"
+       ]
+      },
+      "waitUntil": {
+       "type": "string",
+       "enum": [
+        "load",
+        "domcontentloaded",
+        "networkidle"
+       ]
+      },
+      "actions": {
+       "description": "[{type:click|fill|waitForSelector, selector, value?}|{type:waitForTimeout, ms}]",
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": {}
+       }
+      },
+      "includeData": {
+       "type": "boolean"
+      },
+      "fetchFirst": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "maxPages": {
+       "type": "number"
+      },
+      "maxDepth": {
+       "type": "number"
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "number"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": {}
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "openWorldHint": true
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_data",
+    "description": "Structured data. action=get (default): cheapest first (API replay, embedded JSON, markdown); learn=true records the data API. acquire: full ladder (learned tool, agent, vision) within maxUsd. extract: run learned tool (domain, tool). generate: learn tools for url (LLM; public=true: anonymous). inspect: page structure. quality: check domain's tools on url. platform: platform+capability records. site: data across a site.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "get",
+        "acquire",
+        "extract",
+        "generate",
+        "inspect",
+        "quality",
+        "platform",
+        "site"
+       ]
+      },
+      "url": {
+       "type": "string"
+      },
+      "needle": {
+       "type": "string",
+       "description": "Substring expected in the data"
+      },
+      "learn": {
+       "type": "boolean"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "maxSlotSeconds": {
+       "type": "number"
+      },
+      "fetchFirst": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "domain": {
+       "type": "string"
+      },
+      "tool": {
+       "type": "string"
+      },
+      "public": {
+       "type": "boolean"
+      },
+      "maxChars": {
+       "type": "number"
+      },
+      "platform": {
+       "type": "string",
+       "description": "e.g. reddit"
+      },
+      "capability": {
+       "type": "string",
+       "enum": [
+        "profile",
+        "posts",
+        "events",
+        "guests",
+        "search",
+        "comments",
+        "company",
+        "followers"
+       ]
+      },
+      "input": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "limit": {
+       "type": "number"
+      },
+      "purpose": {
+       "type": "string",
+       "description": "On X, say if you need older history"
+      },
+      "maxPages": {
+       "type": "number"
+      },
+      "maxDepth": {
+       "type": "number"
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "number"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_act",
+    "description": "Act on a site. Browser steps need sessionId from hypercrawl_session action=open; snapshot lists elements with refs. agent: an LLM drives a browser from url toward goal. apply: fill a form from profile; DRY-RUN unless confirm:true, which needs idempotencyKey; so is script (scriptId, inputs; author:true first). A keyed call runs once; repeats return the first result.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "navigate",
+        "click",
+        "type",
+        "select",
+        "scroll",
+        "key",
+        "upload",
+        "download",
+        "screenshot",
+        "tab_open",
+        "tab_close",
+        "snapshot",
+        "agent",
+        "apply",
+        "script"
+       ]
+      },
+      "sessionId": {
+       "type": "string"
+      },
+      "url": {
+       "type": "string"
+      },
+      "waitUntil": {
+       "type": "string",
+       "enum": [
+        "load",
+        "domcontentloaded",
+        "networkidle"
+       ]
+      },
+      "ref": {
+       "type": "string"
+      },
+      "selector": {
+       "type": "string"
+      },
+      "role": {
+       "type": "string"
+      },
+      "text": {
+       "type": "string"
+      },
+      "x": {
+       "type": "number"
+      },
+      "y": {
+       "type": "number"
+      },
+      "clear": {
+       "type": "boolean"
+      },
+      "submit": {
+       "type": "boolean"
+      },
+      "value": {
+       "type": "string"
+      },
+      "key": {
+       "type": "string",
+       "description": "e.g. Enter"
+      },
+      "direction": {
+       "type": "string",
+       "enum": [
+        "up",
+        "down"
+       ]
+      },
+      "amount": {
+       "type": "number"
+      },
+      "paths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "filename": {
+       "type": "string"
+      },
+      "index": {
+       "type": "number"
+      },
+      "script": {
+       "type": "string"
+      },
+      "arg": {},
+      "goal": {
+       "type": "string"
+      },
+      "driver": {
+       "type": "string",
+       "enum": [
+        "dom",
+        "vision"
+       ]
+      },
+      "schema": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "allowDomains": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "allowActions": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "maxSteps": {
+       "type": "number"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "snapshot": {
+       "type": "string",
+       "enum": [
+        "aria",
+        "dom"
+       ]
+      },
+      "profile": {
+       "type": "object",
+       "additionalProperties": {},
+       "description": "{fields, answers?}"
+      },
+      "context": {
+       "type": "string"
+      },
+      "storageState": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "confirm": {
+       "type": "boolean"
+      },
+      "scriptId": {
+       "type": "string"
+      },
+      "inputs": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "author": {
+       "type": "boolean"
+      },
+      "idempotencyKey": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 200
+      }
+     },
+     "required": [
+      "action"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_find",
+    "description": "Discover URLs. action=search (default): web search for query; scrape=true also reads each result. map: a site's URLs from url. platform: search a platform (platform, query or input).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "search",
+        "map",
+        "platform"
+       ]
+      },
+      "query": {
+       "type": "string"
+      },
+      "context": {
+       "type": "string"
+      },
+      "provider": {
+       "type": "string",
+       "enum": [
+        "duckduckgo",
+        "bing",
+        "brave",
+        "searxng",
+        "serper"
+       ]
+      },
+      "searxngBaseUrl": {
+       "type": "string"
+      },
+      "maxResults": {
+       "type": "number"
+      },
+      "maxAttempts": {
+       "type": "number"
+      },
+      "scrape": {
+       "type": "boolean"
+      },
+      "url": {
+       "type": "string"
+      },
+      "maxPages": {
+       "type": "number"
+      },
+      "maxDepth": {
+       "type": "number"
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "number"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "platform": {
+       "type": "string"
+      },
+      "input": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "limit": {
+       "type": "number"
+      },
+      "purpose": {
+       "type": "string"
+      }
+     }
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_session",
+    "description": "Logins and browsers. kind=login (per domain), account (platform pool; implied by label) or browser. save: domain+sessionId captures an open browser, or platform+label. check: cookie access (no values). login_start (platform, label): liveUrl for a person. open (url, authDomain) returns sessionId.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "list",
+        "save",
+        "delete",
+        "check",
+        "login_start",
+        "login_status",
+        "verify",
+        "open",
+        "close",
+        "tabs"
+       ]
+      },
+      "kind": {
+       "type": "string",
+       "enum": [
+        "login",
+        "account",
+        "browser"
+       ]
+      },
+      "domain": {
+       "type": "string"
+      },
+      "sessionId": {
+       "type": "string"
+      },
+      "platform": {
+       "type": "string"
+      },
+      "label": {
+       "type": "string"
+      },
+      "proxy": {
+       "type": "string"
+      },
+      "loginId": {
+       "type": "string"
+      },
+      "url": {
+       "type": "string"
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "authDomain": {
+       "type": "string"
+      },
+      "storageState": {
+       "type": "object",
+       "additionalProperties": {}
+      }
+     },
+     "required": [
+      "action"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_watch",
+    "description": "Recurring work. type=schedule (cron, run kind+input; scheduleId), webhook (url on run.succeeded|run.failed, secret; webhookId) or track (streams from hypercrawl_read mode=site track=true; stream; get is track only). type is implied by the id.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "list",
+        "get",
+        "delete"
+       ]
+      },
+      "type": {
+       "type": "string",
+       "enum": [
+        "schedule",
+        "webhook",
+        "track"
+       ]
+      },
+      "cron": {
+       "type": "string"
+      },
+      "kind": {
+       "type": "string",
+       "description": "Run kind, e.g. crawl"
+      },
+      "input": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "timezone": {
+       "type": "string"
+      },
+      "enabled": {
+       "type": "boolean"
+      },
+      "event": {
+       "type": "string",
+       "enum": [
+        "run.succeeded",
+        "run.failed"
+       ]
+      },
+      "url": {
+       "type": "string"
+      },
+      "secret": {
+       "type": "string"
+      },
+      "scheduleId": {
+       "type": "string"
+      },
+      "webhookId": {
+       "type": "string"
+      },
+      "stream": {
+       "type": "string"
+      },
+      "limit": {
+       "type": "number"
+      }
+     },
+     "required": [
+      "action"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_status",
+    "description": "Read-only state. action=server (default): version. setup: configured capabilities. metrics, events, speed: telemetry. scripts: action scripts. tools: learned extract tools; tool: one (domain, tool).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "server",
+        "setup",
+        "metrics",
+        "events",
+        "speed",
+        "scripts",
+        "tools",
+        "tool"
+       ]
+      },
+      "domain": {
+       "type": "string"
+      },
+      "tool": {
+       "type": "string"
+      },
+      "url_pattern": {
+       "type": "string"
+      },
+      "limit": {
+       "type": "number"
+      }
+     }
+    },
+    "annotations": {
+     "readOnlyHint": true
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   }
+  ]
+ },
+ "crawl": {
+  "tools": [
+   {
+    "name": "hypercrawl_map",
+    "description": "Discover a site's URLs (sitemap, then links; same-origin by default). Returns {urls, count, stoppedReason}.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "maxPages": {
+       "description": "Max pages fetched; also caps the returned URL list. Default 50.",
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "maxDepth": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "description": "Pathname patterns to keep. No `*` = that path and everything under it (\"/docs/\"); with `*` = anchored glob (\"/blog/*.html\").",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "description": "Pathname patterns to drop, same syntax as includePaths; exclude wins.",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "backend": {
+       "type": "string",
+       "const": "playwright"
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_crawl_site",
+    "description": "Crawl a site from url (scope like hypercrawl_map). intent=markdown (default) returns each page's markdown; intent=data runs acquire per page within a total maxUsd/maxSlotSeconds. previousHashes or track=true classify pages new/unchanged/changed. Returns {pages, count, stoppedReason, removed?, tracking?}.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "format": "uri"
+      },
+      "maxPages": {
+       "description": "Max pages fetched; also caps the returned URL list. Default 50.",
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "maxDepth": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "description": "Pathname patterns to keep. No `*` = that path and everything under it (\"/docs/\"); with `*` = anchored glob (\"/blog/*.html\").",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "description": "Pathname patterns to drop, same syntax as includePaths; exclude wins.",
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "backend": {
+       "type": "string",
+       "const": "playwright"
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "intent": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "data"
+       ]
+      },
+      "needle": {
+       "type": "string"
+      },
+      "maxUsd": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      },
+      "maxSlotSeconds": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_crawl_public",
+    "description": "Read one anonymous public page as markdown with a bounded HTTP GET (no browser, no sessions).",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string",
+       "maxLength": 2048,
+       "format": "uri"
+      }
+     },
+     "required": [
+      "url"
+     ],
+     "additionalProperties": false
+    },
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "openWorldHint": true
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_crawl",
+    "description": "Read web pages as markdown. mode=page (default): one page, fetched plainly first and rendered only when needed (fetchFirst=false always renders); actions drive it first, includeData adds embedded JSON. mode=public: anonymous HTTP GET only. mode=site: crawl many pages (intent=data runs acquire per page; track=true diffs against the last crawl). mode=map: URLs only.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string"
+      },
+      "mode": {
+       "type": "string",
+       "enum": [
+        "page",
+        "public",
+        "site",
+        "map"
+       ]
+      },
+      "format": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "html"
+       ]
+      },
+      "waitUntil": {
+       "type": "string",
+       "enum": [
+        "load",
+        "domcontentloaded",
+        "networkidle"
+       ]
+      },
+      "actions": {
+       "description": "page: [{type:click|fill|waitForSelector, selector, value?} | {type:waitForTimeout, ms}]",
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": {}
+       }
+      },
+      "includeData": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchFirst": {
+       "type": "boolean"
+      },
+      "public": {
+       "type": "boolean",
+       "description": "page: same as mode=public"
+      },
+      "maxPages": {
+       "type": "number",
+       "description": "site/map: default 50"
+      },
+      "maxDepth": {
+       "type": "number"
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       },
+       "description": "Path prefixes, or anchored globs with *"
+      },
+      "excludePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "number"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "intent": {
+       "type": "string",
+       "enum": [
+        "markdown",
+        "data"
+       ]
+      },
+      "needle": {
+       "type": "string",
+       "description": "intent=data: substring expected in the data"
+      },
+      "maxUsd": {
+       "type": "number",
+       "description": "intent=data: total budget"
+      },
+      "maxSlotSeconds": {
+       "type": "number"
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "url"
+     ],
+     "additionalProperties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_acquire",
+    "description": "Get a page's data by climbing the full ladder (data waterfall, learned tool, DOM agent, vision, specialist) until a rung returns real data. Bounded by maxUsd/maxSlotSeconds. Returns data, tier, cost and per-rung attempts; blocked=true when nothing worked.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "url": {
+       "type": "string"
+      },
+      "needle": {
+       "type": "string",
+       "description": "Substring expected in the data"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "maxSlotSeconds": {
+       "type": "number"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "fetchFirst": {
+       "type": "boolean",
+       "description": "false renders without the plain fetch first"
+      }
+     },
+     "required": [
+      "url"
+     ]
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   },
+   {
+    "name": "hypercrawl_data",
+    "description": "Structured data. action=get (default): cheapest first (API replay, embedded JSON, markdown); learn=true records the data API. acquire: full ladder (learned tool, agent, vision) within maxUsd. extract: run learned tool (domain, tool). generate: learn tools for url (LLM; public=true: anonymous). inspect: page structure. quality: check domain's tools on url. platform: platform+capability records. site: data across a site.",
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "type": "string",
+       "enum": [
+        "get",
+        "acquire",
+        "extract",
+        "generate",
+        "inspect",
+        "quality",
+        "platform",
+        "site"
+       ]
+      },
+      "url": {
+       "type": "string"
+      },
+      "needle": {
+       "type": "string",
+       "description": "Substring expected in the data"
+      },
+      "learn": {
+       "type": "boolean"
+      },
+      "maxUsd": {
+       "type": "number"
+      },
+      "maxSlotSeconds": {
+       "type": "number"
+      },
+      "fetchFirst": {
+       "type": "boolean"
+      },
+      "backend": {
+       "type": "string",
+       "enum": [
+        "playwright",
+        "puppeteer"
+       ]
+      },
+      "headless": {
+       "type": "boolean"
+      },
+      "domain": {
+       "type": "string"
+      },
+      "tool": {
+       "type": "string"
+      },
+      "public": {
+       "type": "boolean"
+      },
+      "maxChars": {
+       "type": "number"
+      },
+      "platform": {
+       "type": "string",
+       "description": "e.g. reddit"
+      },
+      "capability": {
+       "type": "string",
+       "enum": [
+        "profile",
+        "posts",
+        "events",
+        "guests",
+        "search",
+        "comments",
+        "company",
+        "followers"
+       ]
+      },
+      "input": {
+       "type": "object",
+       "additionalProperties": {}
+      },
+      "limit": {
+       "type": "number"
+      },
+      "purpose": {
+       "type": "string",
+       "description": "On X, say if you need older history"
+      },
+      "maxPages": {
+       "type": "number"
+      },
+      "maxDepth": {
+       "type": "number"
+      },
+      "sameOrigin": {
+       "type": "boolean"
+      },
+      "includePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "excludePaths": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "respectRobots": {
+       "type": "boolean"
+      },
+      "concurrency": {
+       "type": "number"
+      },
+      "fetchMode": {
+       "type": "string",
+       "enum": [
+        "browser",
+        "public-http-first"
+       ]
+      },
+      "previousHashes": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       }
+      },
+      "track": {
+       "type": "boolean"
+      },
+      "trackAs": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": {}
+    },
+    "execution": {
+     "taskSupport": "forbidden"
+    }
+   }
+  ]
+ }
+}

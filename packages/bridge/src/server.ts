@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
-import { WebSocketServer, type WebSocket } from "ws";
+import type { WebSocket } from "ws";
+import { wsModule } from "./lazy-deps.js";
 import { nanoid } from "nanoid";
 import { isBridgeTimeout, RequestSchema, ResponseSchema, type BridgeHandlers, type Request, type RequestBody } from "./protocol.js";
 
@@ -63,7 +64,7 @@ export function bridgeUpgradeAllowed(req: IncomingMessage, access: Required<Brid
 export async function startBridgeServer(opts: { port: number; host?: string; handlers: BridgeHandlers; access?: BridgeAccessOptions }): Promise<StartedBridgeServer> {
   const requestedHost = opts.host ?? "127.0.0.1";
   const access = { ...bridgeAccessFromEnv(), ...Object.fromEntries(Object.entries(opts.access ?? {}).filter(([, v]) => v !== undefined)) } as Required<BridgeAccessOptions>;
-  const wss = new WebSocketServer({
+  const wss = new (wsModule().WebSocketServer)({
     port: opts.port,
     host: requestedHost,
     verifyClient: (info: { req: IncomingMessage }) => bridgeUpgradeAllowed(info.req, access),

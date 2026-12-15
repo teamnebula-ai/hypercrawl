@@ -5,14 +5,15 @@
  *  - verb: resolve the args ($ref, $item, $input), call the verb (once, or once per
  *    item of a forEach list). A `route` hook may turn one step into several attempts
  *    (the router's choice plus escalation); without one the args are called as given.
- *  - compute: pick / rank / collect over an earlier output.
+ *  - compute: pick / rank / collect / filter over an earlier output (filter is the
+ *    planner's own filterItems).
  *  - caller_input: asks the caller (callerInput) for the value.
  *
  * Strict on purpose: a reference that does not resolve against the REAL output (for
  * example $item "url" on a list of strings) throws PlanExecError instead of guessing,
  * so a mismatch between a template and a verb's output shape shows up as a measured gap.
  */
-import type { ArgValue, Plan, PlanStep } from "@hypercrawl/router";
+import { filterItems, itemAt, type ArgValue, type Plan, type PlanStep } from "@hypercrawl/router";
 import type { ToolResult, ToolSession } from "./session.js";
 
 export class PlanExecError extends Error {
@@ -78,6 +79,11 @@ function resolveRef(stepId: string, ref: string, outputs: Record<string, unknown
 }
 
 function resolveItem(stepId: string, path: string, item: unknown): unknown {
+  // "." is the item itself: how a plan iterates a list of plain strings (map's urls).
+  if (path === ".") {
+    if (item === undefined || item === null) throw new PlanExecError(stepId, '$item "." is empty');
+    return itemAt(item, path);
+  }
   if (item === null || typeof item !== "object") {
     throw new PlanExecError(stepId, `$item "${path}" needs an object item, but the list holds a ${item === null ? "null" : typeof item} (${JSON.stringify(item).slice(0, 80)})`);
   }
@@ -136,6 +142,7 @@ export async function executePlan(plan: Plan, o: ExecOptions): Promise<ExecResul
     } else if (step.kind === "compute") {
       const list = asList(step.id, resolveRef(step.id, step.input.$ref, outputs));
       if (step.op === "collect") outputs[step.id] = list;
+      else if (step.op === "filter") outputs[step.id] = filterItems(list, step.where ?? [], step.limit);
       else if (step.op === "pick") {
         outputs[step.id] = list.map((x) => {
           const row: Record<string, unknown> = {};

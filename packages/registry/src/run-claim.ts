@@ -1,4 +1,5 @@
-import { and, eq, gt, isNull, sql, type SQL } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "@hypercrawl/db/orm";
 import { runs, tenants, type Db, type RunRow } from "@hypercrawl/db";
 
 export type RunTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];

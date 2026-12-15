@@ -28,7 +28,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { sql, type SQL } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
+import { sql } from "@hypercrawl/db/orm";
 import type { Db } from "@hypercrawl/db";
 import { inTenant } from "./tenant-db.js";
 

@@ -4,7 +4,8 @@ import { mayRouteAroundIpRoyal } from "./iproyal-hosts.js";
 import { meterProxiedPage } from "./proxy-usage.js";
 import type { StorageState } from "@hypercrawl/shared";
 import { assertNoLinkedInStorageState, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED } from "./linkedin-session.js";
-import { chromium, type Browser, type LaunchOptions, type Page } from "playwright";
+import type { Browser, LaunchOptions, Page } from "playwright";
+import { loadPlaywright } from "./playwright-load.js";
 import { isIP } from "node:net";
 import {
   applyStealth,
@@ -36,9 +37,9 @@ import { defaultBrowserIdentity, identityViewportOptions, type BrowserIdentity }
 import { chromiumChannel, launchWithChannelFallback, withStealthLaunchArgs } from "./stealth-launch.js";
 
 /** Playwright's full Chromium path (channel "chromium"), or null. */
-function safeChromiumPath(): string | null {
+async function safeChromiumPath(): Promise<string | null> {
   try {
-    return chromium.executablePath() || null;
+    return (await loadPlaywright()).chromium.executablePath() || null;
   } catch {
     return null;
   }
@@ -282,7 +283,18 @@ export interface ChallengeOptions {
   intervalMs?: number;
   /** Injectable clock for tests. */
   now?: () => number;
+  /**
+   * Wait up to `timeoutMs` for the page's network to go idle; true when it did. When given,
+   * a static block page (not a self-solving challenge) that has stopped changing on an idle
+   * network is given up on at once instead of after `staticTimeoutMs`: nothing more is
+   * coming. Polls are then at least {@link QUIET_POLL_MS} apart. A busy network, or no
+   * signal, keeps the fixed interval and the static window.
+   */
+  networkIdle?: (timeoutMs: number) => Promise<boolean>;
 }
+
+/** Minimum gap between content reads while waiting on the network-idle signal (ms). */
+export const QUIET_POLL_MS = 250;
 
 export interface ChallengeResult {
   solved: boolean;
@@ -331,7 +343,14 @@ export async function waitForChallengeResolved(
   let previous = fingerprint(html);
   let kind = challengeKind(html);
   while (now() - start < timeoutMs) {
-    await page.waitForTimeout(intervalMs);
+    // A static block only changes when the page itself still loads something: wait for the
+    // network to go idle (bounded by the interval) rather than a fixed sleep.
+    let idle = false;
+    if (kind === "static" && opts.networkIdle) {
+      [idle] = await Promise.all([opts.networkIdle(intervalMs).catch(() => false), page.waitForTimeout(QUIET_POLL_MS)]);
+    } else {
+      await page.waitForTimeout(intervalMs);
+    }
     html = await readContent();
     if (!looksBlocked(html)) return { solved: true, html };
     const current = fingerprint(html);
@@ -339,8 +358,9 @@ export async function waitForChallengeResolved(
       previous = current;
       lastChange = now();
       kind = challengeKind(html);
+      continue;
     }
-    if (kind === "static" && now() - lastChange >= staticTimeoutMs) break;
+    if (kind === "static" && (idle || now() - lastChange >= staticTimeoutMs)) break;
   }
   return { solved: false, html };
 }
@@ -377,6 +397,7 @@ export function resolveCdpUrl(cdpUrl?: string, env: NodeJS.ProcessEnv = process.
  */
 export async function attachBrowser(cdpUrl: string): Promise<Browser> {
   try {
+    const { chromium } = await loadPlaywright();
     const browser = await chromium.connectOverCDP(cdpUrl);
     // Never intercept at a person's browser target (every one of their tabs).
     // The DevTools URL lets a page-scope guard auto-attach to that tab's popups, frames
@@ -410,7 +431,8 @@ export async function withBrowser<T>(
   const headless = launch?.headless ?? true;
   // `stealth` and `cdpUrl` are ours, not Playwright launch options.
   const { stealth: _stealth, cdpUrl: _cdp, ...pwLaunch } = launch ?? {};
-  const channel = (launch?.channel ?? launch?.executablePath) ? undefined : chromiumChannel(headless, { fullChromiumPath: safeChromiumPath(), purpose: "anonymous" });
+  const channel = (launch?.channel ?? launch?.executablePath) ? undefined : chromiumChannel(headless, { fullChromiumPath: await safeChromiumPath(), purpose: "anonymous" });
+  const { chromium } = await loadPlaywright();
   const browser = await launchWithChannelFallback(
     (o) => chromium.launch({ ...pwLaunch, ...o }),
     { headless, args, ...(launch?.channel ? { channel: launch.channel } : channel ? { channel } : {}) },
@@ -716,6 +738,127 @@ export async function fetchRenderedDocument(
     html: await page.content(),
     finalUrl: typeof page.url === "function" ? page.url() : url,
   }));
+}
+
+/** A rendered page plus its AI-mode aria snapshot (refs `[ref=eN]`), for snapshot reads. */
+export interface RenderedSnapshot extends RenderedDocument {
+  /** Raw `page.ariaSnapshot({ mode: "ai" })` YAML. */
+  aria: string;
+  title: string;
+}
+
+/**
+ * Like {@link fetchRenderedDocument} (same backend, stealth context, proxy admission,
+ * challenge wait and actions), but also captures the page's AI-mode aria snapshot.
+ * Experimental (HYPERCRAWL_SNAPSHOT reads). Needs a backend whose page has `ariaSnapshot`
+ * (Playwright); throws otherwise.
+ */
+export async function fetchRenderedSnapshot(url: string, opts: FetchOptions = {}): Promise<RenderedSnapshot> {
+  assertNoLinkedInStorageState(opts.storageState);
+  if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  const capture = async (page: EnginePage): Promise<RenderedSnapshot> => {
+    const p = page as unknown as { ariaSnapshot?: (o: { mode: "ai" }) => Promise<string>; title?: () => Promise<string> };
+    if (typeof p.ariaSnapshot !== "function") throw new Error("snapshot reads need the playwright backend (aria snapshots)");
+    const [html, aria, title] = await Promise.all([page.content(), p.ariaSnapshot({ mode: "ai" }), p.title ? p.title() : Promise.resolve("")]);
+    return { html, aria, title, finalUrl: typeof page.url === "function" ? page.url() : url };
+  };
+  if (opts.browser) return withContextPage(opts.browser, url, opts, capture);
+  return withBackendPage(url, opts, capture);
+}
+
+/** A page that can serve a document from a route and take an AI-mode aria snapshot. */
+type StaticSnapshotPage = {
+  route(url: string, handler: (route: {
+    request(): { url(): string; resourceType(): string; method(): string };
+    abort(): Promise<void>;
+    continue(): Promise<void>;
+    fallback?(): Promise<void>;
+    fulfill(r: { status: number; contentType: string; body: string }): Promise<void>;
+  }) => unknown): Promise<unknown>;
+  goto(url: string, o: { waitUntil: "load" | "domcontentloaded"; timeout: number }): Promise<unknown>;
+  waitForLoadState?(state: "load", o: { timeout: number }): Promise<void>;
+  ariaSnapshot?: (o: { mode: "ai" }) => Promise<string>;
+  title(): Promise<string>;
+  context?(): { newCDPSession?(page: unknown): Promise<{ send(method: string, params?: unknown): Promise<unknown> }> };
+};
+
+/**
+ * Already-fetched HTML made inert for a static snapshot: no <script> (or <noscript>, which a
+ * no-script page would show instead), no inline event handlers, no javascript: URLs, no
+ * meta refresh, no frames or embedded objects. Defence in depth: the snapshot page also runs
+ * with JavaScript disabled and its network blocked.
+ */
+export function inertHtml(html: string): string {
+  return html
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, "")
+    .replace(/<script\b[^>]*>/gi, "")
+    .replace(/<noscript\b[\s\S]*?<\/noscript\s*>/gi, "")
+    // Elements with content go up to their own closing tag; <embed> and <frame> are void, and
+    // an unclosed opener is dropped on its own so it cannot swallow the rest of the page.
+    .replace(/<(iframe|object|portal)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<\/?(?:iframe|frame|object|embed|portal)\b[^>]*>/gi, "")
+    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh[^>]*>/gi, "")
+    .replace(/<(\w[\w:-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g, (_m, tag: string, attrs: string) =>
+      `<${tag}${attrs
+        .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+        .replace(/(\s(?:href|src|action|formaction|xlink:href)\s*=\s*)(["']?)\s*javascript:[^"'>\s]*\2/gi, "$1$2#$2")}>`);
+}
+
+/**
+ * The AI-mode aria snapshot of HTML fetched without a browser (snapshot reads: the
+ * fetch-first path, or an escalation rung that returns HTML only). The HTML is served to a
+ * page at its own URL (so relative links resolve); stylesheets load (through the context's
+ * egress guard), so what the page's CSS hides stays out of the tree; every other request is
+ * refused, so external scripts, frames, images and further navigations never load. None of the
+ * page's own code runs: the HTML is made inert first (`inertHtml`: no scripts, handlers,
+ * javascript: URLs, meta refresh or embedded objects) and the page runs with JavaScript
+ * disabled. Needs a backend with aria snapshots (Playwright).
+ * `styles: false` drops <style> blocks, stylesheet links and stylesheet requests: for pages
+ * that ship their content in the HTML but hide it with CSS until their scripts run.
+ */
+export async function fetchStaticSnapshot(
+  url: string,
+  html: string,
+  opts: FetchOptions & { styles?: boolean } = {},
+): Promise<{ aria: string; title: string }> {
+  const unstyled = opts.styles === false;
+  const inert = inertHtml(html);
+  const body = unstyled
+    ? inert.replace(/<style\b[\s\S]*?<\/style\s*>/gi, "").replace(/<link\b[^>]*\brel\s*=\s*["']?[^"'>]*stylesheet[^>]*>/gi, "")
+    : inert;
+  assertNoLinkedInStorageState(opts.storageState);
+  if (isLinkedInUrl(url)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
+  const backend = getBackend(resolveBackend(opts.backend));
+  const { page, close } = await backend.open(buildOpenSpec({ ...opts, storageState: undefined }, undefined));
+  try {
+    const p = page as unknown as StaticSnapshotPage;
+    if (typeof p.ariaSnapshot !== "function") throw new Error("snapshot reads need the playwright backend (aria snapshots)");
+    // The page's code ran once, in its own navigation; it must not run again here. Fail closed
+    // when scripts cannot be switched off.
+    const cdp = await p.context?.().newCDPSession?.(page);
+    if (!cdp) throw new Error("a static snapshot needs a Chromium page (JavaScript must be disabled)");
+    await cdp.send("Emulation.setScriptExecutionDisabled", { value: true });
+    let served = false;
+    await p.route("**/*", (route) => {
+      const req = route.request();
+      if (!served && req.resourceType() === "document") {
+        served = true;
+        return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body }).catch(() => {});
+      }
+      // Nothing else reaches the network, except (styled snapshots only) GETs of stylesheets,
+      // which decide what the page hides.
+      if (!unstyled && req.resourceType() === "stylesheet" && req.method() === "GET") return (route.fallback ? route.fallback() : route.continue()).catch(() => {});
+      return route.abort().catch(() => {});
+    });
+    const timeout = Math.min(opts.timeoutMs ?? 15_000, 15_000);
+    await p.goto(url, { waitUntil: "domcontentloaded", timeout });
+    // Stylesheets decide what is hidden: give them until the load event, briefly.
+    await p.waitForLoadState?.("load", { timeout: 3000 }).catch(() => {});
+    const [aria, title] = await Promise.all([p.ariaSnapshot({ mode: "ai" }), p.title().catch(() => "")]);
+    return { aria, title };
+  } finally {
+    await close().catch(() => {});
+  }
 }
 
 export async function fetchRenderedHtml(url: string, opts: FetchOptions = {}): Promise<string> {
@@ -1237,11 +1380,13 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
     // popups start with) comes from the bundled Chromium's version; once launched, the
     // real version is read over CDP and pushed into every page (applyStealthIdentity).
     const launchUserAgent = opts.userAgent ?? DEFAULT_USER_AGENT;
+    const { chromium } = await loadPlaywright();
+    const fullChromiumPath = opts.executablePath ? null : await safeChromiumPath();
     const context = await chromium.launchPersistentContext(opts.userDataDir, {
       headless: opts.headless ?? true,
       ...(opts.executablePath
         ? { executablePath: opts.executablePath }
-        : chromiumChannel(opts.headless ?? true, { fullChromiumPath: safeChromiumPath(), purpose: "session" })
+        : chromiumChannel(opts.headless ?? true, { fullChromiumPath, purpose: "session" })
           ? { channel: "chromium" }
           : {}),
       args: withStealthLaunchArgs(serverBrowserArgs(process.env, opts.launch?.args ?? []), stealthEnabled(opts.stealth), launchUserAgent),

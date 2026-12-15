@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { loadConfig } from "./config.js";
+import { loadConfig, loadEnvConfig, snapshotFeatureEnabled } from "./config.js";
 
 describe("loadConfig", () => {
   it("uses HYPERCRAWL_DATA_DIR when set", () => {
@@ -91,4 +91,13 @@ describe("loadConfig", () => {
     expect(loadConfig({ HYPERCRAWL_WS_HOST: "127.0.0.1" }).wsHost).toBe("127.0.0.1");
   });
 
+});
+
+describe("HYPERCRAWL_SNAPSHOT (experimental snapshot reads and ref steps)", () => {
+  it("is off unless set to 1", () => {
+    expect(loadEnvConfig({}).values.HYPERCRAWL_SNAPSHOT).toBe(false);
+    expect(snapshotFeatureEnabled({})).toBe(false);
+    expect(snapshotFeatureEnabled({ HYPERCRAWL_SNAPSHOT: "0" })).toBe(false);
+    expect(snapshotFeatureEnabled({ HYPERCRAWL_SNAPSHOT: "1" })).toBe(true);
+  });
 });

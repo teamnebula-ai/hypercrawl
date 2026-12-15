@@ -4,7 +4,7 @@
  * document order; nothing here evaluates entities beyond the XML builtins or
  * fetches external resources.
  */
-import * as cheerio from "cheerio";
+import * as cheerio from "../cheerio.js";
 
 export interface XNode {
   type: string;

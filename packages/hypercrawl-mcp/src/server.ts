@@ -9,9 +9,11 @@
  */
 
 import { existsSync } from "node:fs";
-import { chromium } from "playwright";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getBackend, type BackendId } from "@hypercrawl/core";
+import { getBackend, requirePlaywright, type BackendId } from "@hypercrawl/core";
 import { buildServerDeps, createServer, type ServerDeps } from "@hypercrawl/mcp-server";
 import { llmEnabled } from "@hypercrawl/shared";
 
@@ -56,7 +58,7 @@ export function createStdioServer(env: Env = process.env, opts: BuildOpts = {}):
 export function chromiumStatus(): { installed: boolean; path: string } {
   let path = "";
   try {
-    path = chromium.executablePath();
+    path = requirePlaywright().chromium.executablePath();
   } catch {
     path = "";
   }
@@ -85,6 +87,58 @@ export function enginesStatus(): EngineStatus[] {
       path = getBackend(engine).executablePath() ?? "";
     } catch {
       path = "";
+    }
+    return { engine, installed: path ? existsSync(path) : false, path };
+  });
+}
+
+/**
+ * The Playwright Chromium path, probed in a worker thread. Loading playwright to ask costs
+ * ~200 ms of main-thread time, so the bin runs this beside the server instead of before it:
+ * start-up is not delayed and the server keeps answering while the probe runs. Resolves ""
+ * when playwright or its browser path cannot be resolved, like chromiumStatus().
+ */
+export function playwrightPathOffThread(): Promise<string> {
+  // Resolve playwright from this module's own location, as a direct import here would.
+  const from = typeof __filename === "string" ? __filename : fileURLToPath(import.meta.url);
+  const code = `
+    const { parentPort, workerData } = require("node:worker_threads");
+    let path = "";
+    try {
+      path = require(require.resolve("playwright", { paths: [workerData.dir] })).chromium.executablePath() || "";
+    } catch {}
+    parentPort.postMessage(path);
+  `;
+  return new Promise((resolve) => {
+    let worker: Worker;
+    try {
+      worker = new Worker(code, { eval: true, workerData: { dir: dirname(from) }, execArgv: [] });
+    } catch {
+      resolve("");
+      return;
+    }
+    worker.unref();
+    worker.once("message", (path: unknown) => resolve(typeof path === "string" ? path : ""));
+    worker.once("error", () => resolve(""));
+    worker.once("exit", () => resolve(""));
+  });
+}
+
+/**
+ * enginesStatus() without loading playwright on the calling thread: the Playwright path is
+ * probed by playwrightPathOffThread(); Puppeteer's comes from its environment setting.
+ */
+export async function enginesStatusOffThread(): Promise<EngineStatus[]> {
+  const pwPath = await playwrightPathOffThread();
+  return (["playwright", "puppeteer"] as const).map((engine) => {
+    let path = "";
+    if (engine === "playwright") path = pwPath;
+    else {
+      try {
+        path = getBackend(engine).executablePath() ?? "";
+      } catch {
+        path = "";
+      }
     }
     return { engine, installed: path ? existsSync(path) : false, path };
   });

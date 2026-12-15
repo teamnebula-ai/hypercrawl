@@ -215,7 +215,7 @@ const HARD_DENIAL_MARKERS = [
  *  Soft-404 boilerplate ⇒ EMPTY (dead URL, not usable company content).
  *  Empty markdown otherwise ⇒ EMPTY (retrying gets the same nothing).
  *  Returns undefined when the body carries usable content. */
-function classifyBodyProblem(html: string): CrawlEnvelope | undefined {
+function classifyBodyProblem(html: string, richContent = false): CrawlEnvelope | undefined {
   // An extracted PDF/Office document: judge its text, never its words as markers.
   const doc = documentFromHtml(html);
   if (doc) {
@@ -224,21 +224,23 @@ function classifyBodyProblem(html: string): CrawlEnvelope | undefined {
       : { code: "EMPTY", retryable: false, error: "the document has no extractable text" };
   }
   const lower = html.toLowerCase();
-  if (CHALLENGE_MARKERS.some((m) => lower.includes(m))) {
+  // The markers are plain substrings of the whole document. On a page with plenty of prose
+  // (core classifyPage's rich-text) they are a footer script or a hidden form, not the page.
+  if (!richContent && CHALLENGE_MARKERS.some((m) => lower.includes(m))) {
     return {
       code: "CHALLENGE",
       retryable: true,
       error: "upstream served an interstitial or challenge page instead of content",
     };
   }
-  if (HARD_DENIAL_MARKERS.some((m) => lower.includes(m))) {
+  if (!richContent && HARD_DENIAL_MARKERS.some((m) => lower.includes(m))) {
     return {
       code: "BLOCKED_403",
       retryable: false,
       error: "upstream served an access-denied / WAF refusal page instead of content",
     };
   }
-  if (looksSoft404(lower)) {
+  if (looksSoft404(lower, { richContent })) {
     return {
       code: "EMPTY",
       retryable: false,
@@ -278,7 +280,27 @@ export interface CrawlBodyOptions {
   rendered?: boolean;
   /** The requested URL (a login page requested at a login URL is not a wall). */
   url?: string;
+  /**
+   * The escalation ladder's verdict on this body (`EscalateResult.blocked`). A ladder that
+   * ended blocked saw a block status or block markup; when the status was lost on the way,
+   * this flag still keeps the page from passing as content.
+   */
+  blocked?: boolean;
 }
+
+/**
+ * A site turning this browser away ("your browser is deprecated", "unsupported client"):
+ * the page served is an interstitial, not the content. Checked on pages without much prose.
+ */
+const UNSUPPORTED_CLIENT =
+  /\bunsupported (?:browser|client)\b|\bbrowser is (?:deprecated|outdated|no longer supported|not supported|unsupported|not compatible)\b|\bbrowser isn['’]t (?:compatible|supported)\b|\bbrowser not supported\b|\bnot optimized for your browser\b/;
+
+/**
+ * The turn-away must BE the page: at most this much visible text, the same ceiling core
+ * classifyPage uses for a sign-in gate. A docs page with an "upgrade your browser" banner
+ * above its article has more.
+ */
+const UNSUPPORTED_CLIENT_MAX_TEXT = 700;
 
 /** Phrases of a site's own server-error page (often only in image alt text). */
 const SERVER_ERROR_MARKERS = [
@@ -347,11 +369,37 @@ function looksServerErrorPage(html: string, status?: number): boolean {
  */
 export function classifyCrawlBody(html: string, opts: CrawlBodyOptions = {}): CrawlEnvelope | undefined {
   const page = classifyPage(html, opts.status, { rendered: opts.rendered ?? true, ...(opts.url ? { url: opts.url } : {}) });
-  const problem = classifyBodyProblem(html);
+  // Bot block from status or block markup (the same signals as the ladder's looksBlocked):
+  // a 403 / 429 page or a vendor challenge without one of the marker phrases above.
+  // Weak phrases alone ("captcha", "access denied" on a thin page) also fit a short page
+  // that talks about them; they keep their old treatment (served unless a marker above fires).
+  // A 503 whose body is the site's own server-error page stays UNREACHABLE (below).
+  const weakOnly = page.class === "bot-block" && page.reasons.every((r) => r.startsWith("weak:"));
+  const outageOnly = page.class === "bot-block" && page.reasons.every((r) => r === "status:503") && looksServerErrorPage(html, opts.status);
+  const botBlock = (page.class === "bot-block" && !weakOnly && !outageOnly) ||
+    (opts.blocked === true && page.class === "content" && !assessBlock(html).reasons.some((r) => r.startsWith("shell:")));
+  const problem = classifyBodyProblem(html, page.class === "content" && page.reasons.includes("rich-text"));
+  if (botBlock && problem?.code !== "CHALLENGE" && problem?.code !== "BLOCKED_403") {
+    const status = opts.status;
+    return status === 429
+      ? { code: "BLOCKED_429", retryable: true, error: "upstream rate-limited the request (429) instead of serving content", pageClass: "bot-block" }
+      : status === 401 || status === 403 || status === 407
+        ? { code: "BLOCKED_403", retryable: false, error: `upstream refused the request (${status}) instead of serving content`, pageClass: "bot-block" }
+        : { code: "CHALLENGE", retryable: true, error: "upstream served a bot challenge or block page instead of content", pageClass: "bot-block" };
+  }
   if (problem) {
     const botCode = problem.code === "CHALLENGE" || problem.code === "BLOCKED_403";
     const pageClass: PageClass = botCode ? "bot-block" : page.class === "content" || page.class === "bot-block" ? "empty" : page.class;
     return { ...problem, pageClass };
+  }
+  const seen = page.class === "content" && !page.reasons.includes("rich-text") ? visibleText(html) : "";
+  if (seen.length > 0 && seen.length <= UNSUPPORTED_CLIENT_MAX_TEXT && UNSUPPORTED_CLIENT.test(seen)) {
+    return {
+      code: "CHALLENGE",
+      retryable: false,
+      error: "upstream served an unsupported-browser interstitial instead of content (the site refuses this client)",
+      pageClass: "bot-block",
+    };
   }
   if (looksServerErrorPage(html, opts.status)) {
     return {
@@ -380,6 +428,37 @@ export function classifyCrawlBody(html: string, opts: CrawlBodyOptions = {}): Cr
   return undefined;
 }
 
+/** What a read path decided about a body: serve it, or which kind of refusal. */
+export type ReadPageState = "content" | "blocked" | "app_shell" | "empty";
+
+export interface PageStateVerdict {
+  state: ReadPageState;
+  /** Why: the envelope code and page class, or `content`. */
+  reason: string;
+  /** The typed refusal for a non-content state (the read verbs' existing error shape). */
+  envelope?: CrawlEnvelope;
+}
+
+/**
+ * The one page-state classifier every read path uses (plain fetch veto, rendered/markdown
+ * read, snapshot read): {@link classifyCrawlBody} with the fetch layer's HTTP status and the
+ * escalation ladder's blocked flag, folded into `content | blocked | app_shell | empty`.
+ * Bot blocks and sign-in walls are `blocked`; soft-404s, server-error pages and bodies with
+ * nothing in them are `empty`.
+ */
+export function classifyPageState(html: string, opts: CrawlBodyOptions = {}): PageStateVerdict {
+  const envelope = classifyCrawlBody(html, opts);
+  if (!envelope) return { state: "content", reason: "content" };
+  const reason = `${envelope.code}${envelope.pageClass ? `:${envelope.pageClass}` : ""}`;
+  const state: ReadPageState =
+    envelope.pageClass === "bot-block" || envelope.pageClass === "auth-wall" ? "blocked"
+      : envelope.pageClass === "app-shell" ? "app_shell"
+        : envelope.code === "CHALLENGE" || envelope.code === "BLOCKED_403" || envelope.code === "BLOCKED_429" || envelope.code === "AUTH_WALL" ? "blocked"
+          : envelope.code === "APP_SHELL" ? "app_shell"
+            : "empty";
+  return { state, reason, envelope };
+}
+
 export type CrawlWaitUntil = "load" | "domcontentloaded" | "networkidle";
 
 /**
@@ -398,11 +477,34 @@ export const CRAWL_EMPTY_RETRY_MIN_MS = 10_000;
  */
 export const CRAWL_EMPTY_RETRY_MAX_FIRST_MS = 8_000;
 
+/** One fetched page as the read paths see it: the body plus what the fetch layer knew. */
+export interface CrawlPage {
+  html: string;
+  /** HTTP status of the final document, when the fetch layer reported one. */
+  status?: number;
+  /** The escalation ladder still judged the page blocked. */
+  blocked?: boolean;
+}
+
+type CrawlFetch<P> = (url: string, opts?: { waitUntil?: CrawlWaitUntil; deadlineAt?: number | null }) => Promise<P>;
+
 export async function fetchCrawlHtml(
-  fetchHtml: (url: string, opts?: { waitUntil?: CrawlWaitUntil; deadlineAt?: number | null }) => Promise<string>,
+  fetchHtml: CrawlFetch<string>,
   url: string,
   opts: { waitUntil?: CrawlWaitUntil; deadlineAt?: number | null; now?: () => number } = {},
 ): Promise<string> {
+  return (await fetchCrawlPage(async (u, o) => ({ html: await fetchHtml(u, o) }), url, opts)).html;
+}
+
+/**
+ * {@link fetchCrawlHtml} for a fetcher that keeps the HTTP status and the ladder's blocked
+ * flag ({@link CrawlPage}), so the caller can hand both to {@link classifyPageState}.
+ */
+export async function fetchCrawlPage<P extends CrawlPage>(
+  fetchPage: CrawlFetch<P>,
+  url: string,
+  opts: { waitUntil?: CrawlWaitUntil; deadlineAt?: number | null; now?: () => number } = {},
+): Promise<P> {
   // One page budget for the first fetch AND the retry. Before #230 AC5 the retry ran
   // a second full escalation ladder on a fresh clock, so an empty shell behind a
   // WAF (lincoln /en/company) cost two ladders, ~77s, before answering EMPTY.
@@ -410,7 +512,7 @@ export async function fetchCrawlHtml(
   const now = opts.now ?? Date.now;
   const deadlineAt = opts.deadlineAt === null ? null : opts.deadlineAt ?? now() + crawlBudgetMs();
   const startedAt = now();
-  const first = await fetchHtml(url, {
+  const first = await fetchPage(url, {
     ...(opts.waitUntil ? { waitUntil: opts.waitUntil } : {}),
     deadlineAt,
   });
@@ -418,18 +520,18 @@ export async function fetchCrawlHtml(
   // Boilerplate soft-404 / WAF pages already have markdown — do not re-fetch.
   // An app shell still carries a little markdown ("Loading...") but is not the page: render it.
   // An auth wall is never retried; a second render of a login page is the same login page.
-  const problem = classifyCrawlBody(first, { rendered: false });
-  if (problem?.code !== "APP_SHELL" && htmlToMarkdown(first).trim()) return first;
+  const problem = classifyCrawlBody(first.html, { rendered: false });
+  if (problem?.code !== "APP_SHELL" && htmlToMarkdown(first.html).trim()) return first;
   if (problem?.code !== "EMPTY" && problem?.code !== "APP_SHELL") return first;
   // A bot-block page (captcha gate, denial) is empty because it is blocked, not because the
   // page has not loaded yet; `load` returns the same gate. Only a bare shell can fill in.
-  if (assessBlock(first).reasons.some((r) => !r.startsWith("shell:"))) return first;
+  if (assessBlock(first.html, first.status).reasons.some((r) => !r.startsWith("shell:"))) return first;
   // The first render already spent its time (challenge wait, slow navigation): do not repeat it.
   if (now() - startedAt > CRAWL_EMPTY_RETRY_MAX_FIRST_MS) return first;
   // Too little budget left for a second ladder: the EMPTY first body stands, and
   // the caller reports it as EMPTY rather than hanging past the deadline.
   if (deadlineAt !== null && deadlineAt - now() < CRAWL_EMPTY_RETRY_MIN_MS) return first;
-  return fetchHtml(url, { waitUntil: "load", deadlineAt });
+  return fetchPage(url, { waitUntil: "load", deadlineAt });
 }
 
 async function fetchSiteHtml(deps: SiteToolDeps, a: ScopeArgs, url: string, metadata?: "robots" | "sitemap"): Promise<string> {

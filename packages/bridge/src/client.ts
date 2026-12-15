@@ -1,4 +1,4 @@
-import WebSocket from "ws";
+import { wsModule } from "./lazy-deps.js";
 import { nanoid } from "nanoid";
 import { isBridgeTimeout, RequestSchema, ResponseSchema, type BridgeHandlers, type Request, type RequestBody } from "./protocol.js";
 
@@ -16,7 +16,7 @@ export interface BridgeClientOptions {
 
 export async function connectBridgeClient(url: string, handlers: BridgeHandlers = {}, opts: BridgeClientOptions = {}): Promise<BridgeClient> {
   const token = (opts.token ?? process.env.HYPERCRAWL_BRIDGE_TOKEN ?? "").trim();
-  const ws = new WebSocket(url, {
+  const ws = new (wsModule())(url, {
     ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
     ...(opts.origin ? { origin: opts.origin } : {}),
   });

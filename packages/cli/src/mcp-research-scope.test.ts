@@ -17,7 +17,7 @@ describe("research scope through the verbs", () => {
     [["search"], "hypercrawl_find", { action: "search", query: "example", maxResults: 5 }],
     [["crawl", "search"], "hypercrawl_find", { query: "example", scrape: true }],
     [["generate_public"], "hypercrawl_data", { action: "generate", url: "https://example.com", public: true }],
-    [["generate_public"], "hypercrawl_status", { action: "scripts", domain: "example.com" }],
+    [["generate_public"], "hypercrawl_status", { action: "tools", domain: "example.com" }],
   ])("admits %j %s %j", (permissions, name, args) => {
     expect(permits(permissions, name, args)).toBe(true);
   });
@@ -42,7 +42,9 @@ describe("research scope through the verbs", () => {
     [["crawl", "search"], "hypercrawl_data", { action: "generate", url: "https://example.com", public: true }],
     [["generate_public"], "hypercrawl_data", { url: "https://example.com" }],
     [["generate_public"], "hypercrawl_status", {}],
-    [["generate_public"], "hypercrawl_status", { action: "scripts", domain: "example.com", tenantId: "other" }],
+    [["generate_public"], "hypercrawl_status", { action: "tools", domain: "example.com", tenantId: "other" }],
+    // action scripts are not a research operation
+    [["crawl", "search", "generate_public"], "hypercrawl_status", { action: "scripts" }],
     // other verbs, unknown actions and malformed arguments
     [["crawl", "search", "generate_public"], "hypercrawl_act", { action: "click", sessionId: "s" }],
     [["crawl", "search", "generate_public"], "hypercrawl_session", { action: "list" }],

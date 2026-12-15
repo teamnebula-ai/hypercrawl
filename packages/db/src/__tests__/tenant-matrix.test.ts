@@ -35,6 +35,7 @@ const FIXTURES: Record<string, Fixture> = {
   platform_accounts: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.platform_accounts(tenant_id, platform, label, storage_state_encrypted) VALUES ($1, 'instagram', $2, '\\x00')" },
   instagram_action_receipts: { owner: "tenant_id", insert: `INSERT INTO hypercrawl.instagram_action_receipts(tenant_id, account_id, idempotency_key, request_hash, action, target) VALUES ($1, ${P("platform_accounts")}, $2, 'h', 'like', 't')` },
   script_action_receipts: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.script_action_receipts(tenant_id, idempotency_key, script_id, script_version) VALUES ($1, $2, 's', 1)" },
+  authored_scripts: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.authored_scripts(tenant_id, script_id, version, host, script) VALUES ($1, 's-' || $2, 1, 'board.test', '{}')" },
   account_leases: { owner: "tenant_id", insert: `INSERT INTO hypercrawl.account_leases(account_id, tenant_id, purpose) VALUES (${P("platform_accounts")}, $1, 'lease-' || $2)` },
   runs: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.runs(tenant_id, kind) VALUES ($1, 'crawl' || $2)" },
   datasets: { owner: "tenant_id", insert: `INSERT INTO hypercrawl.datasets(tenant_id, name, run_id) VALUES ($1, $2, ${P("runs")})` },

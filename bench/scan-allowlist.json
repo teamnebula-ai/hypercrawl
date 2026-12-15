@@ -1,0 +1,8 @@
+[
+  {
+    "rule": "home-path",
+    "file": "^bench/exp/scan-diff\\.test\\.ts$",
+    "match": "^/home/(node|bob)$",
+    "reason": "scan-diff's own tests: allowlist regexes that name made-up home directories"
+  }
+]

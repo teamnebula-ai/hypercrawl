@@ -73,7 +73,8 @@ Checked in this order, per action:
 1. **safe** when the host is in `HYPERCRAWL_HUMANIZE_FULL_HOSTS`; or friction was seen on that host
    this session (a challenge page, HTTP 429, a pacing refusal, or a post whose result could not be
    verified); or the page is account-bound and the host is in `HYPERCRAWL_HUMANIZE_SAFE_HOSTS`
-   (default: the large social sites; `none` clears it). Friction escalation lasts for the session.
+   (default: the large social sites; `none` clears it). Friction escalation lasts for the session
+   (with `HYPERCRAWL_HUMANIZE_ESCALATION=stepwise`, one incident gives careful; see below).
 2. **careful** when the page is account-bound on any other host, or the action commits something
    (a submit/post/apply/send control, Enter, or an irreversible script step).
 3. **fast** for everything else: anonymous navigation, reading, clicking, scrolling and typing.
@@ -87,7 +88,9 @@ it is `off`). Host suffixes, comma-separated:
     HYPERCRAWL_HUMANIZE_FULL_HOSTS=reddit.com,x.com
 
 What is paced: `hypercrawl_session` / `hypercrawl_act` browser pages, `apply` form filling,
-the LinkedIn profile session and action scripts. Read paths (`hypercrawl_read`,
+the LinkedIn profile session and action scripts. The experimental ref steps
+(`hypercrawl_act` `action: "step"`, opt-in with `HYPERCRAWL_SNAPSHOT=1`) are paced too: they go
+through the same session driver, so the same rules, caps and friction apply. Read paths (`hypercrawl_read`,
 `hypercrawl_data`, crawls) are never paced.
 
 Measured cost, on a loopback fixture (n=60 actions per mode, Playwright and Puppeteer):
@@ -115,6 +118,27 @@ Measured under `auto` on the same fixture (n=80 mixed actions: 20 account-bound,
 
 Automation tells (teleport and dead-centre clicks) appeared only in actions `auto` ran fast.
 Friction in this bench was injected; detecting it is covered by unit tests only.
+
+#### Friction escalation: sticky or stepwise
+
+`HYPERCRAWL_HUMANIZE_ESCALATION` sets what friction does under `auto`. The default is
+`sticky`: the first incident puts the host on safe for the rest of the session (rule 1
+above). `stepwise` raises the host one level per incident instead: careful after the first,
+safe from the second. It never goes below what the host and page already require
+(`HYPERCRAWL_HUMANIZE_FULL_HOSTS`, account-bound pages, `HYPERCRAWL_HUMANIZE_SAFE_HOSTS`,
+commits), and it does not step back down. The floor is per host. The default stays sticky
+until the owner decides.
+
+On the same fixture (50-step task, median of 3 repeats, Playwright; Puppeteer within 4%):
+
+| 50-step task | no friction | one incident (step 35) | two incidents (steps 10, 35) |
+| --- | --- | --- | --- |
+| sticky | 11.2 s | 44.0 s | 110.0 s |
+| stepwise | 10.9 s | 13.2 s | 58.1 s |
+
+All-light was 32.0 s in the same run. Teleport and dead-centre clicks were the same in both
+modes for every scenario, because both only ever run an action fast before the first incident.
+Whether real sites tolerate careful pacing after one incident is not measured.
 
 ### Daily caps and quiet hours
 

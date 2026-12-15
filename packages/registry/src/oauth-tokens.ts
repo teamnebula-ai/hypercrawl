@@ -13,7 +13,7 @@
  */
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "@hypercrawl/db/orm";
 import { getDb, apiKeys, oauthTokens, tenants, type ApiKeyScope, type Db } from "@hypercrawl/db";
 import { hashApiKey, normalizeScopes } from "./api-keys.js";
 

@@ -13,7 +13,7 @@
  *
  * Pure and synchronous: HTML in, verdict out. No IO.
  */
-import { load } from "cheerio";
+import { load } from "./cheerio.js";
 import { normalizeForMatch } from "./acquire.js";
 import { looksBlocked } from "./escalate.js";
 
@@ -66,6 +66,9 @@ const BLOCK_TAGS = new Set([
   "div", "p", "li", "ul", "ol", "dl", "dd", "dt", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption",
   "section", "article", "main", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "figure", "figcaption",
   "form", "fieldset", "details", "summary", "address", "hgroup", "body",
+  // Sectioning boxes: an in-article <header> often holds an inline byline right before the
+  // h1; joined as inline text the title would read "0 commentsMeet The Book" and never match.
+  "header", "footer", "center", "menu", "search",
 ]);
 
 /** Elements that are never main content. */

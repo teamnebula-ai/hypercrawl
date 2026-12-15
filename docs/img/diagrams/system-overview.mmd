@@ -1,0 +1,36 @@
+flowchart LR
+    subgraph Clients
+        A1["AI agent<br/>(MCP over stdio)"]
+        A2["AI agent / app<br/>(MCP over HTTP)"]
+        A3["App<br/>(REST /v1/*)"]
+        A4["Terminal<br/>(hypercrawl CLI)"]
+    end
+
+    subgraph Server["HyperCrawl server"]
+        V["9 MCP verbs<br/>read · find · data · act · session<br/>watch · status · runs · linkedin_read"]
+        T["Legacy tools<br/>(behind the verbs)"]
+        RL["Request log<br/>(router)"]
+    end
+
+    subgraph Engine["Engine"]
+        C["core<br/>fetch · classify · render · escalate · markdown"]
+        B["browser<br/>drivers · refs · human pacing"]
+        S["scripts<br/>action scripts · receipts"]
+        P["platforms<br/>native providers"]
+        G["toolgen + agent<br/>(opt-in, HYPERCRAWL_LLM=1)"]
+    end
+
+    DB[("Postgres<br/>tenants · sessions · receipts<br/>learned tools · run history")]
+    EG{{"Egress guard<br/>public http(s) only"}}
+    WEB(("The web"))
+    BR["Collector bridge"] <--> EXT["Your Chrome<br/>(Collector extension)"]
+
+    A1 & A2 --> V
+    A3 --> C
+    A4 --> C
+    V --> T --> C & B & S & P
+    T -.-> G
+    V --> RL --> DB
+    T --> DB
+    C & B & P --> EG --> WEB
+    T <--> BR

@@ -3,6 +3,7 @@
  * replacement; mulberry32 seeded, so a report is reproducible). Tasks that never
  * ran (a BLOCKED driver, a budget stop) are counted apart, not as failures.
  */
+import type { BlockScoring } from "../score.js";
 import { mulberry32, percentile } from "../stats.js";
 import type { DriverName, Tokens } from "./outcome.js";
 import type { TaskKind } from "./tasks.js";
@@ -22,6 +23,8 @@ export interface TaskRow {
   why?: string;
   error?: string;
   plan?: { source: "template" | "bench"; templateId?: string; decisions: string[]; gap?: string };
+  /** Read tasks run with --block-scoring browser-readable: the grade under that secondary block rule. */
+  secondary?: { blockScoring: BlockScoring; success: boolean; confidentWrong: boolean; why: string };
 }
 
 export interface Estimate {
@@ -107,8 +110,27 @@ export function renderTable(rows: TaskRow[]): string {
 }
 
 export function renderReport(o: { rows: TaskRow[]; notes: string[]; title?: string }): string {
-  const parts = [`# ${o.title ?? "Phase 7 P7.6 head-to-head"}`, "", renderTable(o.rows), ""];
+  const parts = [`# ${o.title ?? "Phase 7 P7.6 head-to-head"}`, ""];
+  const secondaryRule = o.rows.find((r) => r.secondary)?.secondary?.blockScoring;
+  if (secondaryRule) {
+    parts.push(`**Primary scoring** (block task: strict, the default). A secondary scoring under the ${secondaryRule} block rule follows the notes.`, "");
+  }
+  parts.push(renderTable(o.rows), "");
   if (o.notes.length) parts.push("## Notes", "", ...o.notes.map((n) => `- ${n}`), "");
+  if (secondaryRule) {
+    // Rows without a secondary grade (actions, workflows, rows recorded without the flag) keep their primary grade.
+    const sec = o.rows.map((r) => (r.secondary ? { ...r, success: r.ran && r.secondary.success, confidentWrong: r.ran && r.secondary.confidentWrong } : r));
+    const missing = o.rows.filter((r) => r.kind === "read" && r.ran && !r.secondary).length;
+    parts.push(
+      `## Secondary scoring: ${secondaryRule} block rule`,
+      "",
+      "Read tasks only change: when gold says blocked and the driver says open, real returned content counts as right; challenge or denied text stays wrong and confidently wrong (bench/exp/score.ts). No product gain is claimed from this scoring." +
+        (missing ? ` ${missing} ran read rows were recorded without a secondary grade and keep their primary grade here.` : ""),
+      "",
+      renderTable(sec),
+      "",
+    );
+  }
   parts.push("## Per task", "", "| driver | task | ran | success | confident-wrong | latency s | tool calls | plan | why / error |", "|---|---|---|---|---|---|---|---|---|");
   for (const r of o.rows) {
     const plan = r.plan ? `${r.plan.source}${r.plan.templateId ? `:${r.plan.templateId}` : ""}${r.plan.gap ? ` GAP: ${r.plan.gap}` : ""}` : "";

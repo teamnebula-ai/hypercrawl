@@ -43,6 +43,33 @@ describe("extractEmbeddedData", () => {
     expect(data.offers.price).toBe("99.00");
   });
 
+  it("decodes HTML entities a CMS left inside json-ld string values", () => {
+    const html =
+      '<html><head><script type="application/ld+json">' +
+      '{"@type":"BlogPosting","headline":"Styling &lt;audio&gt; and &lt;video&gt; | Site",' +
+      '"name":"Phaethon&#039;s Brood &amp; more","author":{"name":"Caf&eacute; &#x263A;"},' +
+      '"keywords":["fish &amp; chips"],"description":"Fish & Chips, AT&T and 5 &lt 6","position":3}' +
+      "</script></head><body></body></html>";
+    const rec = find(extractEmbeddedData(html), "json-ld");
+    const data = rec!.data as Record<string, unknown>;
+    expect(data.headline).toBe("Styling <audio> and <video> | Site");
+    expect(data.name).toBe("Phaethon's Brood & more");
+    expect((data.author as { name: string }).name).toBe("Café \u263A");
+    expect(data.keywords).toEqual(["fish & chips"]);
+    // No complete entity: left exactly as written.
+    expect(data.description).toBe("Fish & Chips, AT&T and 5 &lt 6");
+    expect(data.position).toBe(3);
+  });
+
+  it("leaves entity-looking text in non-json-ld state blobs untouched", () => {
+    const html =
+      '<html><body><script id="__NEXT_DATA__" type="application/json">' +
+      '{"props":{"html":"&lt;b&gt;bold&lt;/b&gt;"}}' +
+      "</script></body></html>";
+    const rec = find(extractEmbeddedData(html), "__NEXT_DATA__");
+    expect((rec!.data as { props: { html: string } }).props.html).toBe("&lt;b&gt;bold&lt;/b&gt;");
+  });
+
   it("extracts two json-ld blocks as two separate records", () => {
     const html =
       "<html><head>" +

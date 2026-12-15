@@ -81,7 +81,7 @@ import {
 import { SearchFailure, SearchMeasurement, elapsedMilliseconds } from "./search-measurement.js";
 import { INSTAGRAM_PROFILE_URL_ERROR, InstagramReadError, isInstagramProfileUrl } from "./instagram-discovery.js";
 import { traceAccountCaptures } from "./account-capture.js";
-import { classifyCrawlError, classifyCrawlBody, fetchCrawlHtml } from "./site-tools.js";
+import { classifyCrawlError, classifyCrawlBody, fetchCrawlPage, type CrawlPage } from "./site-tools.js";
 import { readPublicMarkdown } from "./public-crawl.js";
 import { fetchPublicText } from "./public-fetch.js";
 import { recordSearxngAttempt, searxngNodeUrl, searxngUpstreamHealth, validSearxngResponse } from "./searxng-health.js";
@@ -922,21 +922,34 @@ export function buildRestFacadeDeps(
       // #230: honor waitUntil and auto-retry EMPTY SPA shells with `load`.
       const started = performance.now();
       let html: string;
+      let page: CrawlPage;
       let fetchMs = 0;
       try {
         const fetchStarted = performance.now();
-        html = await fetchCrawlHtml(deps.fetchHtml, url, {
+        // fetchPage keeps the document status and the ladder's blocked flag for the body check.
+        const fetchPage = deps.fetchPage;
+        page = await fetchCrawlPage(fetchPage
+          ? async (u, o) => {
+              const p = await fetchPage(u, o);
+              return { html: p.html, blocked: p.blocked, ...(p.status !== undefined ? { status: p.status } : {}) };
+            }
+          : async (u, o) => ({ html: await deps.fetchHtml(u, o) }), url, {
           ...(waitUntil ? { waitUntil } : {}),
           // The caller's budget, else the default page budget; null only when that is set to 0.
           deadlineAt: pageDeadlineAt(budgetMs),
         });
+        html = page.html;
         fetchMs = elapsedMilliseconds(fetchStarted, performance.now());
       } catch (err) {
         const envelope = classifyCrawlError(err);
         recordDataPathResult("crawl", false, envelope.error);
         return { url, blocked: true, ...envelope, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
-      const bodyProblem = classifyCrawlBody(html, { url });
+      const bodyProblem = classifyCrawlBody(html, {
+        url,
+        ...(page.status !== undefined ? { status: page.status } : {}),
+        ...(page.blocked !== undefined ? { blocked: page.blocked } : {}),
+      });
       const { crawlWithVideoEnrichment } = await import("./crawl-video.js");
       const enriched = format === "html"
         ? null

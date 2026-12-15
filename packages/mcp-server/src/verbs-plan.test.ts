@@ -55,7 +55,17 @@ describe("planner verb table matches the verb facades", () => {
         { niche: "plants", platform: "reddit", composeUrl: "https://forum.test/submit" },
         { niche: "plants", platform: "x", composeUrl: "https://forum.test/submit", confirm: true, idempotencyKey: "k" },
       ],
-      site_records: [{ url: "https://shop.test/", includePaths: ["/p/*"] }],
+      site_records: [{ url: "https://shop.test/", includePaths: ["/p/*"] }, { url: "https://shop.test/" }],
+      single_page_read: [{ url: "https://shop.test/p/1", needle: "Widget" }, { url: "https://shop.test/p/1", want: "read", public: true }],
+      action_script: [
+        { siteUrl: "https://forum.test/", scriptId: "x.post", inputs: { text: "hi" } },
+        { siteUrl: "https://forum.test/", scriptId: "x.reply", inputs: {}, authorInputs: { statusUrl: "https://forum.test/s/1" }, draftInput: "text", confirm: true, idempotencyKey: "k" },
+      ],
+      find_read_data_act: [
+        { find: { action: "map", url: "https://shop.test/", includePaths: ["/p/*"], maxPages: 10 }, act: { siteUrl: "https://forum.test/", scriptId: "x.post", inputs: {}, draftInput: "text" } },
+        { find: { action: "search", query: "lantern" }, act: { siteUrl: "https://forum.test/", scriptId: "x.post", inputs: {}, draftInput: "text" }, confirm: true, idempotencyKey: "k" },
+        { find: { action: "platform", platform: "reddit", query: "tents" }, where: [{ contains: "tent" }], act: { siteUrl: "https://forum.test/", scriptId: "x.post", inputs: {}, draftInput: "text" } },
+      ],
     };
     expect(Object.keys(samples).sort()).toEqual(Object.keys(PLAN_TEMPLATES).sort());
     for (const [id, list] of Object.entries(samples)) {

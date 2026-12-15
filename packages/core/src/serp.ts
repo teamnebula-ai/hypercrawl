@@ -1,5 +1,5 @@
 import { egressFetch } from "./egress.js";
-import * as cheerio from "cheerio";
+import * as cheerio from "./cheerio.js";
 
 export interface SerpResult {
   url: string;

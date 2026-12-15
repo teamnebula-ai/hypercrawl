@@ -164,8 +164,9 @@ const VERB_ROUTES: Array<[string, string, Record<string, unknown>]> = [
   ["hypercrawl_metrics", "hypercrawl_status", { action: "metrics" }],
   ["hypercrawl_events", "hypercrawl_status", { action: "events" }],
   ["hypercrawl_speed", "hypercrawl_status", { action: "speed" }],
-  ["hypercrawl_tools", "hypercrawl_status", { action: "scripts" }],
-  ["hypercrawl_tool_get", "hypercrawl_status", { action: "script", domain: "e.test", tool: "t" }],
+  ["hypercrawl_tools", "hypercrawl_status", { action: "tools" }],
+  ["hypercrawl_tool_get", "hypercrawl_status", { action: "tool", domain: "e.test", tool: "t" }],
+  ["hypercrawl_script_list", "hypercrawl_status", { action: "scripts" }],
 ];
 
 const EXPECTED_VERBS = [
@@ -302,8 +303,8 @@ describe("legacy parity", () => {
     ["hypercrawl_setup", {}, "hypercrawl_status", { action: "setup" }],
     ["hypercrawl_metrics", {}, "hypercrawl_status", { action: "metrics" }],
     ["hypercrawl_speed", {}, "hypercrawl_status", { action: "speed" }],
-    ["hypercrawl_tools", {}, "hypercrawl_status", { action: "scripts" }],
-    ["hypercrawl_tool_get", { domain: "e.test", tool: "t" }, "hypercrawl_status", { action: "script", domain: "e.test", tool: "t" }],
+    ["hypercrawl_tools", {}, "hypercrawl_status", { action: "tools" }],
+    ["hypercrawl_tool_get", { domain: "e.test", tool: "t" }, "hypercrawl_status", { action: "tool", domain: "e.test", tool: "t" }],
     ["hypercrawl_extract", { url: "https://e.test/", domain: "e.test", tool: "t" }, "hypercrawl_data", { action: "extract", url: "https://e.test/", domain: "e.test", tool: "t" }],
     ["hypercrawl_generate", { url: "https://e.test/" }, "hypercrawl_data", { action: "generate", url: "https://e.test/" }],
     ["hypercrawl_generate_public", { url: "https://127.0.0.1/" }, "hypercrawl_data", { action: "generate", url: "https://127.0.0.1/", public: true }],
@@ -483,7 +484,7 @@ describe("bridge contract", () => {
     const status = FACADES.find((f) => f.name === "hypercrawl_status")!;
     const stateReads = new Set([
       "hypercrawl_status", "hypercrawl_setup", "hypercrawl_metrics", "hypercrawl_events", "hypercrawl_speed",
-      "hypercrawl_tools", "hypercrawl_tool_get",
+      "hypercrawl_tools", "hypercrawl_tool_get", "hypercrawl_script_list",
     ]);
     expect(status.targets.filter((t) => !stateReads.has(t))).toEqual([]);
   });

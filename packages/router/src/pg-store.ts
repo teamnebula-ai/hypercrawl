@@ -7,7 +7,7 @@
  * in tests and maintenance code. Queries also filter by tenant_id explicitly.
  */
 import { routeRequests, withTenantContext, type Db } from "@hypercrawl/db";
-import { and, eq, lt, sql } from "drizzle-orm";
+import { and, eq, lt, sql } from "@hypercrawl/db/orm";
 import type { RouteLogStore } from "./store.js";
 import type { AuthState, RouteKey, RouteOutcome, RouteRecord } from "./types.js";
 

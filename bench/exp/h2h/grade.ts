@@ -7,7 +7,7 @@
 import { FIXTURE_CASES } from "../../../packages/scripts/src/__fixtures__/sites/harness.js";
 import type { FixtureSite, Receipt } from "../../../packages/scripts/src/__fixtures__/sites/server.js";
 import type { InputValues } from "../../../packages/scripts/src/schema.js";
-import { scorePage, type PageScore } from "../score.js";
+import { scorePage, type PageScore, type ScoreOptions } from "../score.js";
 import type { ArmResult, ExpGold } from "../types.js";
 import type { Claim } from "./outcome.js";
 import type { ActionTask, WorkflowTask } from "./tasks.js";
@@ -19,8 +19,9 @@ export interface Grade {
   page?: PageScore;
 }
 
-export function gradeRead(gold: ExpGold, r: ArmResult): Grade {
-  const page = scorePage(gold, r);
+/** opts.blockScoring: "strict" (default, primary) or the secondary "browser-readable" block rule (score.ts). */
+export function gradeRead(gold: ExpGold, r: ArmResult, opts: ScoreOptions = {}): Grade {
+  const page = scorePage(gold, r, opts);
   const tasks = Object.values(page.tasks).filter((t) => t !== undefined);
   const confidentWrong = tasks.some((t) => t!.confidentWrong);
   const success = page.pageSuccess === true;

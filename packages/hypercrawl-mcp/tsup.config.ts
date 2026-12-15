@@ -37,6 +37,17 @@ export default defineConfig({
       },
     },
   ],
+  // Some sources load a dependency on first use through createRequire(import.meta.url) when
+  // they run as ESM; shims gives the CommonJS build a real import.meta.url for that path.
+  shims: true,
+  // esbuild drops a re-export-only module that its package marks side-effect free
+  // ("sideEffects" in package.json) and, with it, the call that initialises the module it
+  // re-exports when that module is wrapped for a lazy import(). zod's "zod/v4" barrel hit
+  // this: the MCP SDK's top-level z.custom() ran before zod's classes existed ("Class2 is
+  // not a constructor"). Ignoring the hints keeps every module's init call in place.
+  esbuildOptions(options) {
+    options.ignoreAnnotations = true;
+  },
   banner: { js: "#!/usr/bin/env node" },
   clean: true,
   dts: false,

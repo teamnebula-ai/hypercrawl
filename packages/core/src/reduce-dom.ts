@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio";
+import * as cheerio from "./cheerio.js";
 import type { Element } from "domhandler";
 
 const NOISE = ["script", "style", "noscript", "iframe", "svg"];

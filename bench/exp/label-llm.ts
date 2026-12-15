@@ -1,8 +1,12 @@
 /**
  * Phase 5 LLM labeller (docs/prd/10x-phase5-experiment.md section 5 and 12).
  *
- *   npx tsx bench/exp/label-llm.ts --corpus <dir> --split holdout|dev --out <gold.json> \
+ *   npx tsx bench/exp/label-llm.ts --corpus <dir> --split holdout|dev --out <gold.json> --max-usd <n> \
  *       [--concurrency 4] [--limit n] [--pause-min 10]
+ *
+ * --max-usd (a positive number, notional USD for this run) is required: the CLI makes paid calls,
+ * so it refuses to start without a cap, as page-state/labels.ts does. Offline use goes through
+ * runLabelling() with an injected runner (the tests), where the cap stays optional.
  *
  * Two Haiku labellers on independently built views (A: visible text, prompt P1; B: title /
  * meta / JSON-LD / chrome-tagged body, prompt P2), mechanical verification against the page
@@ -297,10 +301,22 @@ export interface RunOptions {
   runner: LlmRunner;
   concurrency?: number;
   limit?: number;
+  /** Stop starting new pages once this run's notional spend (cache hits excluded) reaches this. */
+  maxUsd?: number;
   log?: (msg: string) => void;
 }
 
-export async function runLabelling(opts: RunOptions): Promise<RunStats> {
+export interface BudgetStats {
+  maxUsd: number;
+  spentUsd: number;
+  stopped: boolean;
+  unlabelled: number;
+}
+
+export async function runLabelling(opts: RunOptions): Promise<RunStats & { budget?: BudgetStats }> {
+  if (opts.maxUsd !== undefined && !(Number.isFinite(opts.maxUsd) && opts.maxUsd > 0)) {
+    throw new Error(`--max-usd must be a positive number (got ${opts.maxUsd})`);
+  }
   const env = { BENCH_CORPUS_DIR: opts.corpus } as NodeJS.ProcessEnv;
   const manifest = loadManifest(env);
   if (!manifest) throw new Error(`no manifest.json in ${opts.corpus}`);
@@ -323,6 +339,9 @@ export async function runLabelling(opts: RunOptions): Promise<RunStats> {
   const results: PageResult[] = new Array(todo.length);
   let next = 0;
   let done = 0;
+  let spent = 0;
+  let stopped = false;
+  const overBudget = (): boolean => opts.maxUsd !== undefined && spent >= opts.maxUsd;
   const worker = async (): Promise<void> => {
     for (;;) {
       const i = next++;
@@ -337,7 +356,12 @@ export async function runLabelling(opts: RunOptions): Promise<RunStats> {
         } catch { /* recompute */ }
       }
       if (!res) {
+        if (overBudget()) {
+          stopped = true;
+          continue;
+        }
         res = await labelPage({ entry, raw, runner: opts.runner, split: opts.split, stratum: (strata[entry.url] as Stratum | undefined) ?? entry.category });
+        for (const u of Object.values(res.usage)) spent += u.usd;
         if (res.gold.status.block !== "excluded:labeller-failed") fs.writeFileSync(cp, JSON.stringify(res));
       }
       results[i] = res;
@@ -346,8 +370,14 @@ export async function runLabelling(opts: RunOptions): Promise<RunStats> {
   };
   await Promise.all(Array.from({ length: Math.max(1, opts.concurrency ?? 4) }, worker));
 
-  fs.writeFileSync(opts.out, JSON.stringify(results.map((r) => r.gold), null, 2) + "\n");
-  const stats = { ...computeStats(results), missingRaw };
+  const labelled = results.filter((r): r is PageResult => r !== undefined);
+  fs.writeFileSync(opts.out, JSON.stringify(labelled.map((r) => r.gold), null, 2) + "\n");
+  const budget: BudgetStats | undefined =
+    opts.maxUsd === undefined
+      ? undefined
+      : { maxUsd: opts.maxUsd, spentUsd: Math.round(spent * 1e6) / 1e6, stopped, unlabelled: todo.length - labelled.length };
+  if (budget?.stopped) log(`budget: stopped at USD ${budget.spentUsd} of ${budget.maxUsd}; ${budget.unlabelled} page(s) unlabelled (re-run to resume)`);
+  const stats = { ...computeStats(labelled), missingRaw, ...(budget ? { budget } : {}) };
   fs.writeFileSync(`${opts.out}.stats.json`, JSON.stringify(stats, null, 2) + "\n");
   return stats;
 }
@@ -357,30 +387,69 @@ function arg(argv: string[], name: string): string | undefined {
   return i >= 0 ? argv[i + 1] : undefined;
 }
 
-async function main(): Promise<void> {
-  const argv = process.argv.slice(2);
+const USAGE =
+  "usage: tsx bench/exp/label-llm.ts --corpus <dir> --split holdout|dev --out <gold.json> --max-usd <n> [--concurrency 4] [--limit n] [--pause-min 10]";
+
+export interface CliArgs {
+  corpus: string;
+  split: Split;
+  out: string;
+  maxUsd: number;
+  concurrency: number;
+  limit?: number;
+  pauseMin: number;
+}
+
+/** Throws a usage error; --max-usd must be a positive finite number (the run makes paid calls). */
+export function parseCliArgs(argv: string[]): CliArgs {
   const corpus = arg(argv, "corpus");
   const split = arg(argv, "split");
   const out = arg(argv, "out");
-  if (!corpus || !out || (split !== "dev" && split !== "holdout")) {
-    console.error("usage: tsx bench/exp/label-llm.ts --corpus <dir> --split holdout|dev --out <gold.json> [--concurrency 4] [--limit n] [--pause-min 10]");
-    process.exit(2);
+  if (!corpus || !out || (split !== "dev" && split !== "holdout")) throw new Error(USAGE);
+  const rawMax = arg(argv, "max-usd");
+  const maxUsd = rawMax === undefined || rawMax.trim() === "" ? Number.NaN : Number(rawMax);
+  if (!Number.isFinite(maxUsd) || maxUsd <= 0) {
+    throw new Error(`--max-usd <n> is required and must be a positive number (got ${rawMax ?? "nothing"}): this run makes paid LLM calls\n${USAGE}`);
   }
-  const pauseMin = Number(arg(argv, "pause-min") ?? "10");
-  const runner = createClaudeRunner({
-    pauseMs: pauseMin * 60_000,
-    onPause: (ms, m) => console.error(`usage/rate limit hit; pausing ${Math.round(ms / 60000)} min: ${m.slice(0, 160)}`),
-  });
   const limit = arg(argv, "limit");
-  const stats = await runLabelling({
-    corpus: path.resolve(corpus), split, out: path.resolve(out), runner,
+  return {
+    corpus,
+    split,
+    out,
+    maxUsd,
     concurrency: Number(arg(argv, "concurrency") ?? "4"),
     ...(limit ? { limit: Number(limit) } : {}),
+    pauseMin: Number(arg(argv, "pause-min") ?? "10"),
+  };
+}
+
+export interface MainDeps {
+  createRunner?: (pauseMin: number) => LlmRunner;
+}
+
+export async function main(argv: string[], deps: MainDeps = {}): Promise<RunStats & { budget?: BudgetStats }> {
+  const a = parseCliArgs(argv);
+  const runner = deps.createRunner
+    ? deps.createRunner(a.pauseMin)
+    : createClaudeRunner({
+        pauseMs: a.pauseMin * 60_000,
+        onPause: (ms, m) => console.error(`usage/rate limit hit; pausing ${Math.round(ms / 60000)} min: ${m.slice(0, 160)}`),
+      });
+  return runLabelling({
+    corpus: path.resolve(a.corpus), split: a.split, out: path.resolve(a.out), runner,
+    concurrency: a.concurrency,
+    ...(a.limit !== undefined ? { limit: a.limit } : {}),
+    maxUsd: a.maxUsd,
     log: (m) => console.error(m),
   });
-  console.log(JSON.stringify(stats, null, 2));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  main().catch((e) => { console.error(e); process.exit(1); });
+  main(process.argv.slice(2)).then(
+    (stats) => console.log(JSON.stringify(stats, null, 2)),
+    (e: Error) => {
+      console.error(e.message.startsWith("usage:") || e.message.startsWith("--max-usd") ? e.message : e);
+      process.exit(e.message.startsWith("usage:") || e.message.startsWith("--max-usd") ? 2 : 1);
+    },
+  );
 }

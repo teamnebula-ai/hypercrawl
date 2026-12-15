@@ -31,7 +31,7 @@ import { routeToolCall } from "./toolsets.js";
 import type { ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { sql } from "drizzle-orm";
+import { sql } from "@hypercrawl/db/orm";
 import { withTenantContext, type Db } from "@hypercrawl/db";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";

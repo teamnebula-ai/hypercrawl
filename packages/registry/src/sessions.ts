@@ -17,7 +17,7 @@
 
 import { canonicalSessionDomain, normalizeHost, sessionDomainCandidates } from "./session-domains.js";
 import { sessionAccount } from "./session-accounts.js";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "@hypercrawl/db/orm";
 import { sessions, type Db } from "@hypercrawl/db";
 import { openJson, sealJson } from "./crypto.js";
 import { inTenant } from "./tenant-db.js";

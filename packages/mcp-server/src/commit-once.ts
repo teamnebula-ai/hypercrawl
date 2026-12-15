@@ -7,13 +7,16 @@
  *    confirmed apply): once the call has started, the slot is kept even when it throws or
  *    returns isError, because the irreversible part may already have happened. A repeat
  *    gets an "in doubt" answer, never a second submit.
+ *    The exception is a failure the call itself marks as coming before anything could take
+ *    effect (RunOnceOptions.freeOnError, e.g. a quota refusal before the submit started):
+ *    that frees the slot like any other failure, and a duplicate waiting on it gets the error.
  *  - Otherwise a failed call frees its slot, so a retry runs.
  *  - Unsettled (in-flight) slots are never evicted, by age or by the size bound.
  */
 const TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_SETTLED = 1000;
 
-type Outcome = { ok: true; value: unknown } | { ok: false; value: unknown } | { ok: false; error: unknown };
+type Outcome = { ok: true; value: unknown } | { ok: false; value: unknown } | { ok: false; error: unknown; free: boolean };
 interface Slot {
   fingerprint: string;
   outcome: Promise<Outcome>;
@@ -57,6 +60,11 @@ export interface RunOnceOptions {
   mismatch: () => unknown;
   /** Answer for a repeat of a kept slot whose call failed (it may have taken effect). */
   inDoubt: (detail: string) => unknown;
+  /**
+   * Asked when the call throws, as it settles: true when the error is known to come before
+   * anything took effect, which frees the slot even with keepOnFailure.
+   */
+  freeOnError?: (error: unknown) => boolean;
 }
 
 export async function runOnce(slot: string, fingerprint: string, run: () => Promise<unknown>, opts: RunOnceOptions): Promise<unknown> {
@@ -67,6 +75,7 @@ export async function runOnce(slot: string, fingerprint: string, run: () => Prom
     if (seen.fingerprint !== fingerprint) return opts.mismatch();
     const o = await seen.outcome;
     if (o.ok) return o.value;
+    if ("error" in o && o.free) throw o.error;
     if (opts.keepOnFailure) return opts.inDoubt(describe(o));
     if ("error" in o) throw o.error;
     return o.value;
@@ -83,13 +92,14 @@ export async function runOnce(slot: string, fingerprint: string, run: () => Prom
     settled: false,
     outcome: started.then(
       (value): Outcome => (isErrorResult(value) ? { ok: false, value } : { ok: true, value }),
-      (error): Outcome => ({ ok: false, error }),
+      (error): Outcome => ({ ok: false, error, free: opts.freeOnError?.(error) === true }),
     ),
   };
   slots.set(slot, entry);
   const o = await entry.outcome;
   entry.settled = true;
-  if (!o.ok && !opts.keepOnFailure && slots.get(slot) === entry) slots.delete(slot);
+  const free = !opts.keepOnFailure || ("error" in o && o.free);
+  if (!o.ok && free && slots.get(slot) === entry) slots.delete(slot);
   if ("error" in o) throw o.error;
   return o.value;
 }

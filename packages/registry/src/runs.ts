@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "@hypercrawl/db/orm";
 import { getDb, datasets, runs, tenants, type Db, type RunRow } from "@hypercrawl/db";
 import { activeRunWhere, lockLiveTenant, runClock, validateLease, withActiveRun } from "./run-claim.js";
 import { failRun } from "./run-publication.js";

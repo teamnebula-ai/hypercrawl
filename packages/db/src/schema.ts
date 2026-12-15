@@ -14,7 +14,11 @@
  * predicate `tenant_id = hypercrawl.current_tenant_id()` references real columns.
  */
 
-import {
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
+import { pgCore, sql } from "./orm";
+import { hypercrawlApp } from "./_roles";
+
+const {
   pgSchema,
   text,
   timestamp,
@@ -32,10 +36,7 @@ import {
   check,
   primaryKey,
   date,
-  type AnyPgColumn,
-} from "drizzle-orm/pg-core";
-import { sql } from "drizzle-orm";
-import { hypercrawlApp } from "./_roles";
+} = pgCore;
 
 // =============================================================================
 // SCHEMA
@@ -910,3 +911,27 @@ export const routeRequests = hypercrawlSchema.table("route_requests", {
 ]).enableRLS();
 
 export type RouteRequestRow = typeof routeRequests.$inferSelect;
+
+/**
+ * Authored action scripts (@hypercrawl/scripts, Phase 8 C3): one row per version of a
+ * script a tenant authored (or a run healed), on its own host's version line (0031). The full Script, steps and selectors
+ * included, is `script`; the latest version is the one that runs, and earlier versions
+ * stay so a heal can be rolled back. A restart reads them back instead of re-authoring.
+ */
+export const authoredScripts = hypercrawlSchema.table("authored_scripts", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  scriptId: text("script_id").notNull(),
+  version: integer("version").notNull(),
+  host: text("host").notNull(),
+  script: jsonb("script").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  // One version line per host the script was authored on (migration 0031).
+  unique("uq_authored_scripts_tenant_script_host_version").on(table.tenantId, table.scriptId, table.host, table.version),
+  check("authored_scripts_version_positive", sql`version > 0`),
+  tenantRowPolicy("hc_authored_scripts"),
+]).enableRLS();
+
+export type AuthoredScriptRow = typeof authoredScripts.$inferSelect;

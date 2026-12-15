@@ -1,7 +1,8 @@
 /**
  * Phase 5 experiment: holdout guard. Holdout data lives outside the repo under
- * <root>/holdout/. Opening it requires HYPERCRAWL_EXP_HOLDOUT=1 and leaves a line in
- * bench/holdout-ledger.json (JSON array; committed after the look). One look per phase.
+ * <root>/holdout/ (Phase 5) and <root>/holdout2/ (Phase 8, fresh). Opening any holdout set
+ * requires HYPERCRAWL_EXP_HOLDOUT=1 and leaves a line in bench/holdout-ledger.json (JSON
+ * array; committed after the look) that names the set it opened. One look per phase.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -16,6 +17,27 @@ export interface LedgerEntry {
   gitSha: string;
   purpose: string;
   user: "exp";
+  /** Holdout set opened ("holdout", "holdout2", ...). Entries written before Phase 8 lack it. */
+  holdout?: string;
+}
+
+/** A holdout set is a directory directly named holdout, holdout2, holdout3, ... */
+const HOLDOUT_NAME = /^holdout\d*$/;
+
+/** The holdout set a path (or a text containing paths) belongs to, or null. */
+export function holdoutNameOf(pathOrText: string): string | null {
+  for (const seg of pathOrText.split(/[\/\s]+/)) if (HOLDOUT_NAME.test(seg)) return seg;
+  return null;
+}
+
+/** True if the path lies inside any holdout set. */
+export function isHoldoutPath(p: string): boolean {
+  return holdoutNameOf(p) !== null;
+}
+
+/** The holdout set a ledger entry is for; entries from before several sets existed are the original. */
+export function entryHoldout(e: LedgerEntry): string {
+  return e.holdout ?? holdoutNameOf(e.purpose) ?? "holdout";
 }
 
 export const DEFAULT_LEDGER_PATH = fileURLToPath(new URL("../holdout-ledger.json", import.meta.url));
@@ -25,8 +47,9 @@ export function expRoot(env: Env = process.env): string {
   return join(env.HOME ?? homedir(), "Stash", "hypercrawl-exp");
 }
 
-export function holdoutDir(env: Env = process.env): string {
-  return join(expRoot(env), "holdout");
+export function holdoutDir(env: Env = process.env, name = "holdout"): string {
+  if (!HOLDOUT_NAME.test(name)) throw new Error(`not a holdout set name: ${name}`);
+  return join(expRoot(env), name);
 }
 
 function currentGitSha(): string {
@@ -46,6 +69,8 @@ export interface OpenHoldoutOptions {
   ledgerPath?: string;
   gitSha?: string;
   now?: () => Date;
+  /** Holdout set being opened; inferred from paths in the purpose when omitted. */
+  holdout?: string;
 }
 
 /** The ledger is committed: replace the data root with $EXP and the home directory with ~. */
@@ -74,6 +99,7 @@ export function openHoldout(purpose: string, opts: OpenHoldoutOptions = {}): Led
     gitSha: opts.gitSha ?? currentGitSha(),
     purpose: redactPaths(purpose, env),
     user: "exp",
+    holdout: opts.holdout ?? holdoutNameOf(purpose) ?? "unknown",
   };
   ledger.push(entry);
   mkdirSync(dirname(ledgerPath), { recursive: true });

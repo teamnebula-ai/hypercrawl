@@ -147,6 +147,14 @@ describe("parseList", () => {
     expect(() => parseList("https://a.test/x\n")).toThrow(/no category/);
     expect(() => parseList("https://a.test/x shoes\n")).toThrow(/unknown category/);
   });
+
+  it("keeps a URL fragment: # starts a comment only at line start or after whitespace", () => {
+    const items = parseList("https://a.test/p.html# article\nhttps://a.test/q#fee article # note\n");
+    expect(items).toEqual([
+      { url: "https://a.test/p.html#", category: "article" },
+      { url: "https://a.test/q#fee", category: "article" },
+    ]);
+  });
 });
 
 describe("value matching", () => {

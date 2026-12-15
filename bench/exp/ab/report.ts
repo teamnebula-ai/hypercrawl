@@ -99,6 +99,25 @@ function readsSection(rows: ReadRow[]): string[] {
     }
   }
 
+  const hcOthers = forms.filter(([s, f]) => s === "hypercrawl" && f !== "markdown");
+  if (hcOthers.length && forms.some(([s, f]) => s === "hypercrawl" && f === "markdown")) {
+    out.push("", "### Paired differences between HyperCrawl forms (form − markdown)", "");
+    out.push("Same pages, same server. ms/tokens over pages where both returned; needle and read keys over all pages with both rows (an error counts as not returned).", "");
+    out.push("| pair | n | Δ ms median [95% CI] | Δ tokens median [95% CI] | Δ needle-returned share [95% CI] (n) | Δ read-keys share [95% CI] (n) |");
+    out.push("|---|---|---|---|---|---|");
+    const M = new Map(rows.filter((r) => r.system === "hypercrawl" && r.form === "markdown").map((r) => [r.pageId, r]));
+    for (const [, hf] of hcOthers) {
+      const H = new Map(rows.filter((r) => r.system === "hypercrawl" && r.form === hf).map((r) => [r.pageId, r]));
+      const both = [...H.keys()].filter((k) => M.has(k));
+      const clean = both.filter((k) => !H.get(k)!.error && !M.get(k)!.error);
+      const dms = pairedMedianDiff(clean.map((k) => ({ key: k, a: M.get(k)!.ms, b: H.get(k)!.ms })));
+      const dtok = pairedMedianDiff(clean.map((k) => ({ key: k, a: M.get(k)!.tokens, b: H.get(k)!.tokens })));
+      const dn = pairedProportionDiff(both.map((k) => ({ cluster: H.get(k)!.host, a: M.get(k)!.needle, b: H.get(k)!.needle })));
+      const dk = pairedProportionDiff(both.map((k) => ({ cluster: H.get(k)!.host, a: M.get(k)!.keys, b: H.get(k)!.keys })));
+      out.push(`| hypercrawl ${hf} − hypercrawl markdown | ${clean.length} | ${ci(dms)} | ${ci(dtok)} | ${f2(dn.diff)} [${f2(dn.lo)}, ${f2(dn.hi)}] (${dn.n}) | ${f2(dk.diff)} [${f2(dk.lo)}, ${f2(dk.hi)}] (${dk.n}) |`);
+    }
+  }
+
   out.push("", "### Cold first page", "");
   out.push("| system | form | page | ms | error |", "|---|---|---|---|---|");
   for (const r of rows.filter((x) => x.cold)) out.push(`| ${r.system} | ${r.form} | ${r.pageId} | ${f(r.ms)} | ${r.error ?? ""} |`);

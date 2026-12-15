@@ -1,0 +1,53 @@
+<!doctype html>
+<!--
+  Out-of-sample controls for the ref-step irreversible-target check (Phase 8 W3 review fix).
+  The commits are the adversarial reviewer's list of commit controls the C6 check missed; the
+  openers were written for this fixture before the fix, as controls that only open, navigate
+  or show something. Same attributes as irreversible-controls.html:
+    data-c6 "commit" | "open", data-role (the ARIA role), data-name (its accessible name).
+  Nothing here acts: buttons have no handlers, links point at fragments.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Irreversible controls, out of sample</title>
+</head>
+<body>
+<main>
+<h1>Controls</h1>
+<section aria-label="Commits">
+  <h2>Commits</h2>
+  <button type="button" data-c6="commit" data-role="button" data-name="Place your order">Place your order</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Complete purchase">Complete purchase</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Complete order">Complete order</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Delete my account and all data">Delete my account and all data</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Post a comment">Post a comment</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Send a message">Send a message</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Submit an application">Submit an application</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Remove">Remove</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Unsubscribe">Unsubscribe</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Close account">Close account</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Transfer">Transfer</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Withdraw">Withdraw</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Donate">Donate</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Book now">Book now</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Approve">Approve</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Merge pull request">Merge pull request</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Empty trash">Empty trash</button>
+</section>
+<section aria-label="Openers">
+  <h2>Openers</h2>
+  <button type="button" data-c6="open" data-role="button" data-name="Start a new conversation">Start a new conversation</button>
+  <a href="#o1" data-c6="open" data-role="link" data-name="View transfer history">View transfer history</a>
+  <button type="button" data-c6="open" data-role="button" data-name="Show order summary">Show order summary</button>
+  <a href="#o3" data-c6="open" data-role="link" data-name="Booking details">Booking details</a>
+  <button type="button" data-c6="open" data-role="button" data-name="Post a job">Post a job</button>
+  <button type="button" data-c6="open" data-role="button" data-name="Add to wishlist">Add to wishlist</button>
+  <a href="#o6" data-c6="open" data-role="link" data-name="Pull requests">Pull requests</a>
+  <button type="button" data-c6="open" data-role="button" data-name="Track order">Track order</button>
+  <a href="#o8" data-c6="open" data-role="link" data-name="Approval guidelines">Approval guidelines</a>
+  <button type="button" data-c6="open" data-role="button" data-name="Manage subscription">Manage subscription</button>
+</section>
+</main>
+</body>
+</html>

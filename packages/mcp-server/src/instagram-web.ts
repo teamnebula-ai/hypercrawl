@@ -5,7 +5,7 @@
  * withAccountBrowser, so the request leaves through the account's own exit.
  */
 
-import { load } from "cheerio";
+import { cheerio } from "@hypercrawl/core";
 import { hasEgressRouteGuard } from "@hypercrawl/core/egress";
 
 export const IG_ORIGIN = "https://www.instagram.com";
@@ -275,7 +275,7 @@ function bootstrapViewerId(html: string): { id: string } | { code: IgCode } {
     }
     for (const child of Object.values(value)) visit(child, depth + 1);
   };
-  const $ = load(html);
+  const $ = cheerio.load(html);
   for (const script of $('script[type="application/json"]').toArray()) {
     const text = $(script).text();
     if (text.length > 5_000_000) { invalid = true; break; }

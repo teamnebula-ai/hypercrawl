@@ -132,6 +132,11 @@ export interface DriverPage {
   /** Final response from the last navigation, when the backend exposes it. */
   navigationResponse?(): NavigationResponseInfo | undefined;
   /**
+   * Wait up to `timeoutMs` for the network to go idle (no requests for about 500 ms), tracked
+   * by the automation backend outside the page; true when it did, false on timeout.
+   */
+  waitForNetworkIdle?(timeoutMs: number): Promise<boolean>;
+  /**
    * Run a function (or string expression) in the page. The function is passed as a
    * STRING or a `(arg) => T` callback so the same call works across runtimes; `arg`
    * is serialized to the page. Used by the agent's `read_page` ref-snapshot.

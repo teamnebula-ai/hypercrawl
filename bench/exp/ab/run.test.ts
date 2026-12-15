@@ -13,6 +13,14 @@ describe("parseAbArgs", () => {
     expect(parseAbArgs(["--agent-browser-bin", "b", "--out", "o", "--sections", "actions,bot"]).sections).toEqual(["actions", "bot"]);
     expect(() => parseAbArgs(["--agent-browser-bin", "b", "--out", "o", "--sections", "nope"])).toThrow(/section/);
     expect(() => parseAbArgs(["--agent-browser-bin", "b", "--out", "o", "--gold", "/d/holdout/gold.json"])).toThrow(/holdout/);
+    expect(() => parseAbArgs(["--agent-browser-bin", "b", "--out", "o", "--gold", "/d/holdout2/gold.json"])).toThrow(/holdout/);
+  });
+
+  it("takes the opt-in snapshot sections (not in the default list) and a fixed page list", () => {
+    const a = parseAbArgs(["--agent-browser-bin", "b", "--out", "o", "--sections", "snapreads,refactions", "--pages", "/r/read-pages.json"]);
+    expect(a.sections).toEqual(["snapreads", "refactions"]);
+    expect(a.pages).toBe("/r/read-pages.json");
+    expect(parseAbArgs(["--agent-browser-bin", "b", "--out", "o"]).pages).toBeUndefined();
   });
 });
 

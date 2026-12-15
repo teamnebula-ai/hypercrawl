@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio";
+import * as cheerio from "./cheerio.js";
 
 // The extract pipeline (markdown.ts) deletes <script> tags and scrapes the visible
 // DOM. This layer does the opposite: it parses <script> blobs to recover the
@@ -45,8 +45,11 @@ export function extractEmbeddedData(
   });
 
   // 2. JSON-LD: <script type="application/ld+json"> (one record each, may repeat)
+  // CMSs often write the page title into JSON-LD already HTML-escaped ("Styling &lt;audio&gt;",
+  // "Phaethon&#039;s Brood"); the record carries the decoded text the page shows.
   $('script[type="application/ld+json"]').each((_, el) => {
-    pushParsed(records, "json-ld", $(el).text());
+    const data = parseLenientJson($(el).text());
+    if (data !== undefined) records.push({ source: "json-ld", data: decodeJsonLdEntities(data) });
   });
 
   // Inline assignments + RSC chunks live inside ordinary (often untyped) scripts.
@@ -96,6 +99,36 @@ export function extractEmbeddedData(
   });
 
   return records;
+}
+
+/** A complete HTML character reference: `&#39;`, `&#x263A;`, `&lt;`, `&eacute;` (semicolon required). */
+const ENTITY_REF = /&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/g;
+const entityCache = new Map<string, string>();
+
+/** Decode one complete character reference the way an HTML parser would; unknown names stay as written. */
+function decodeEntityRef(ref: string): string {
+  let out = entityCache.get(ref);
+  if (out === undefined) {
+    out = cheerio.load(`<p>${ref}</p>`, null, false)("p").text();
+    if (entityCache.size < 4096) entityCache.set(ref, out);
+  }
+  return out;
+}
+
+/**
+ * Every string value (and key-preserving structure) of a JSON-LD record, with complete HTML
+ * character references decoded. Text without one, including a bare `&` or an unterminated
+ * `&lt`, is returned exactly as written.
+ */
+export function decodeJsonLdEntities(v: unknown, depth = 0): unknown {
+  if (typeof v === "string") return v.includes("&") ? v.replace(ENTITY_REF, decodeEntityRef) : v;
+  if (depth > 64 || v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map((x) => decodeJsonLdEntities(x, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    Object.defineProperty(out, k, { value: decodeJsonLdEntities(x, depth + 1), enumerable: true, writable: true, configurable: true });
+  }
+  return out;
 }
 
 // Parse a raw blob and push a record only if it is JSON (strict, or after the

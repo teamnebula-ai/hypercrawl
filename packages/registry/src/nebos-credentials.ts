@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, gt, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull } from "@hypercrawl/db/orm";
 import { getDb, apiKeys, users, tenants, type Db } from "@hypercrawl/db";
 import { generateApiKey, hashApiKey } from "./api-keys.js";
 

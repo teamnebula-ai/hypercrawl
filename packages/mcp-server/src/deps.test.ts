@@ -199,7 +199,8 @@ describe("buildServerDeps", () => {
       version: "1", renderHtml: renderHtml as never, robotsFetch: async () => null,
     });
     const result = await deps.fetchPage!("https://example.com");
-    expect(result).toEqual({ html: body, blocked: false, via: "residential" });
+    // The ladder's final status travels with the body, so the read verbs' page-state check sees it.
+    expect(result).toEqual({ html: body, blocked: false, via: "residential", status: 200 });
     expect(renderHtml).toHaveBeenCalledTimes(2);
   });
   it("resolves the request tenant from the ALS context, else the process default", async () => {

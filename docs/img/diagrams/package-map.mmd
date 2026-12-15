@@ -1,0 +1,13 @@
+flowchart TD
+    hcmcp["hypercrawl-mcp<br/>(npx package)"] --> mcp
+    cli["cli<br/>CLI + HTTP server"] --> mcp
+    mcp["mcp-server<br/>tools · verbs · REST"] --> core & registry & platforms & bridge & scripts & browser & router & db
+    mcp -. "lazy, LLM only" .-> agent & toolgen
+    agent --> browser & core & registry
+    toolgen --> core
+    scripts --> core & browser
+    browser --> core
+    platforms --> core
+    registry --> db & core
+    router --> db
+    core --> shared

@@ -6,7 +6,7 @@
  * nine live profiles from a server address on 2026-11-05.
  */
 
-import * as cheerio from "cheerio";
+import { cheerio } from "@hypercrawl/core";
 import type { PlatformRecord } from "../types.js";
 
 const WEB = "https://x.com";

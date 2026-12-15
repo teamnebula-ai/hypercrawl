@@ -42,6 +42,9 @@ export * from "./backend/driver-types.js";
 export * from "./backend/registry.js";
 export * from "./browser-pool.js";
 export * from "./backend/playwright.js";
+export * from "./playwright-load.js";
+/** cheerio's load/contains, required on first use (see cheerio.ts). */
+export * as cheerio from "./cheerio.js";
 export * from "./backend/puppeteer.js";
 export * from "./cache.js";
 export * from "./fingerprint.js";

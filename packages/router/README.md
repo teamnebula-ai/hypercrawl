@@ -57,7 +57,37 @@ at the verb layer, so those rows carry model $ only (a reported `costUsd`).
 ## Planner
 
 `buildPlan(templateId, params)` returns a zod-validated step plan the caller runs
-through the verbs. `niche_top_posts_to_post`:
+through the verbs. Templates:
+
+- `single_page_read`: `read` and/or `data` on one URL (`want`: read, data or both); the
+  read mode and data action are left to the caller's router.
+- `action_script`: `open -> [caller: sessionId] -> author -> dry run -> [commit] -> close`.
+  The commit step exists only with `confirm:true` and an `idempotencyKey`. `inputs` are
+  literals; `draftInput` fills one input from a `caller_input` step named `draft`.
+- `find_read_data_act`: `find (map | search | platform) -> filter -> read -> data -> [caller: draft] -> action_script`.
+  For map the filter drops the seed (map lists it first even when `includePaths`
+  excludes it) and keeps the first `pick` (default 1).
+- `site_records`: `map -> [filter: not the seed, with includePaths] -> data each -> collect`.
+- `niche_top_posts_to_post` (below).
+
+`chainPlans(id, plans)` joins template plans into one validated plan (for example
+`site_records` then `action_script`).
+
+**`$item` on plain strings.** `hypercrawl_find action=map` returns `{urls: string[]}`.
+`{$item: "."}` is the forEach item itself, so a plan iterates a list of URL strings
+with `url: {$item: "."}`; other paths (`{$item: "url"}`) walk an object item. We kept
+map's output as it is rather than wrapping each URL in an object: the verb's output
+is what a caller sees, and a plan that names the item itself says so.
+
+**filter** (compute op) keeps the items for which every predicate in `where` holds,
+then the first `limit`. A predicate is data, never code: `{field?, equals}`,
+`{field?, notEquals}`, `{field?, contains}` (case-insensitive substring), `{field?, matches}`
+(case-insensitive glob: `*`, `?`; not a regular expression), `{field?, notUrl}` (host
+case, a trailing slash and the fragment ignored). Without `field` the predicate tests
+the item itself. `filterItems` is the reference implementation.
+
+`niche_top_posts_to_post` iterates `find.records` (the platform search returns
+`{kind, records[]}`):
 
 `find (platform search) -> read each -> data each -> pick metrics -> rank -> [caller_input: draft] -> act: post`
 

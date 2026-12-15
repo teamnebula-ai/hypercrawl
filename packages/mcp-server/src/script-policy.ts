@@ -21,6 +21,11 @@
  *  - In memory: the action is reserved synchronously, before any await, and dropped
  *    again if the claim does not succeed (a duplicate key).
  * Only a successful claim counts as an action, so a duplicate run uses no cap slot.
+ *
+ * A failed run keeps its slot once an irreversible step may have run (the action may have
+ * happened). A run that failed before anything irreversible was pressed gives it back: the
+ * runtime releases the claim (Postgres: the receipt row is deleted, so it stops counting) and
+ * calls ActionPolicy.release (in memory: the reserved entry is dropped).
  */
 import type { ActionAdmission, ActionPolicy, ActionPolicyContext, ActionPolicyDecision, ClaimRequest, ClaimResult } from "@hypercrawl/scripts";
 import { PostgresIdempotencyStore, SCRIPT_RECEIPTS_TABLE } from "@hypercrawl/scripts";
@@ -70,10 +75,24 @@ export interface ActionHistory {
     decide: (h: HistorySummary) => ActionPolicyDecision,
     claim: () => Promise<ClaimResult>,
   ): Promise<ActionAdmission>;
+  /** The claim `req` was released before anything irreversible ran: stop counting it. */
+  release?(req: ClaimRequest): Promise<void>;
 }
 
 export class InMemoryActionHistory implements ActionHistory {
   private times = new Map<string, number[]>();
+  /**
+   * The time reserved for each successful claim (scope, key), so a released claim can be
+   * dropped. Only claims still inside the window are kept (sweep): an older one no longer
+   * counts, so there is nothing left to give back.
+   */
+  private claims = new Map<string, number>();
+
+  /** Drop claims and per-pair lists that are entirely before `sinceMs`. Synchronous. */
+  private sweep(sinceMs: number): void {
+    for (const [id, at] of this.claims) if (at < sinceMs) this.claims.delete(id);
+    for (const [k, list] of this.times) if (list.every((t) => t < sinceMs)) this.times.delete(k);
+  }
 
   /** The live (pruned) list for a pair; synchronous. */
   private window(scope: string, scriptId: string, sinceMs: number): number[] {
@@ -88,6 +107,7 @@ export class InMemoryActionHistory implements ActionHistory {
   }
 
   async recent(scope: string, scriptId: string, sinceMs: number) {
+    this.sweep(sinceMs);
     return InMemoryActionHistory.summary(this.window(scope, scriptId, sinceMs));
   }
 
@@ -104,6 +124,7 @@ export class InMemoryActionHistory implements ActionHistory {
     claim: () => Promise<ClaimResult>,
   ): Promise<ActionAdmission> {
     // Everything up to the claim is synchronous: no other reservation can interleave.
+    this.sweep(sinceMs);
     const list = this.window(req.scope, req.scriptId, sinceMs);
     const decision = decide(InMemoryActionHistory.summary(list));
     if (!decision.allow) return decision;
@@ -122,7 +143,18 @@ export class InMemoryActionHistory implements ActionHistory {
       throw err;
     }
     if (!result.claimed) drop();
+    else this.claims.set(`${req.scope}\u0000${req.key}`, atMs);
     return { allow: true, claim: result };
+  }
+
+  async release(req: ClaimRequest) {
+    const id = `${req.scope}\u0000${req.key}`;
+    const at = this.claims.get(id);
+    if (at === undefined) return;
+    this.claims.delete(id);
+    const current = this.times.get(`${req.scope}\u0000${req.scriptId}`) ?? [];
+    const i = current.indexOf(at);
+    if (i >= 0) current.splice(i, 1);
   }
 }
 
@@ -181,6 +213,9 @@ export function scriptActionPolicy(opts: { env?: NodeJS.ProcessEnv; history: Act
     async admit(ctx: ActionPolicyContext, req: ClaimRequest, claim: () => Promise<ClaimResult>) {
       const t = now();
       return opts.history.reserve(req, t - DAY_MS, t, (h) => decide(ctx, t, h), claim);
+    },
+    async release(req: ClaimRequest) {
+      await opts.history.release?.(req);
     },
   };
 }

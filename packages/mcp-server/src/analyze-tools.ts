@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { egressUrl } from "./egress-url.js";
-import * as cheerio from "cheerio";
+import { cheerio } from "@hypercrawl/core";
 import type { CheerioAPI } from "cheerio";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { reduceDom, structuralDigest } from "@hypercrawl/core";

@@ -1,6 +1,7 @@
 /** Tenant-scoped subscriptions, leased deliveries and fenced acknowledgments. */
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, getTableColumns, isNull, sql, type SQL } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, isNull, sql } from "@hypercrawl/db/orm";
 import { getDb, runs, tenants, webhooks, webhookDeliveries, type Db, type WebhookRow, type WebhookDeliveryRow } from "@hypercrawl/db";
 import { validateWebhookUrl, type ValidatedWebhookUrl } from "./webhook-url-guard.js";
 import { openText, sealText } from "./crypto.js";

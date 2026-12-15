@@ -30,11 +30,13 @@ export function renderTemplate(text: string, ctx: TemplateContext): string {
 }
 
 /**
- * Idempotency key: sha256 over the scope (tenant), the script id and the rendered
- * key template. The script VERSION is deliberately left out, so re-authoring a
- * script after a redesign cannot repeat an action that already happened.
+ * Idempotency key: sha256 over the scope (tenant), the script id, the script's site host
+ * (lower-cased) and the rendered key template. The script VERSION is deliberately left
+ * out, so re-authoring a script after a redesign cannot repeat an action that already
+ * happened. The host is in, because one script id can be authored on several sites
+ * (form.contact): the same inputs on another site are another submission.
  */
-export function deriveIdempotencyKey<S extends { id: string; idempotency?: { key: string } | undefined }>(
+export function deriveIdempotencyKey<S extends { id: string; idempotency?: { key: string } | undefined; site?: { host: string } }>(
   script: S,
   inputs: Record<string, string | number | boolean>,
   scope = "default",
@@ -42,5 +44,6 @@ export function deriveIdempotencyKey<S extends { id: string; idempotency?: { key
   const tpl = script.idempotency?.key;
   if (!tpl) throw new Error(`script ${script.id} declares no idempotency key`);
   const material = renderTemplate(tpl, { inputs, captured: {} });
-  return createHash("sha256").update(`${scope}\n${script.id}\n${material}`).digest("hex");
+  const host = script.site ? `${script.site.host.toLowerCase()}\n` : "";
+  return createHash("sha256").update(`${scope}\n${script.id}\n${host}${material}`).digest("hex");
 }

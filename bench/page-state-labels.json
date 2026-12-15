@@ -1,0 +1,5399 @@
+{
+ "meta": {
+  "split": "dev",
+  "createdAt": "2026-12-14T15:55:44.018Z",
+  "models": {
+   "haiku": {
+    "calls": 592,
+    "usd": 0.349401
+   },
+   "sonnet": {
+    "calls": 39,
+    "usd": 0.423818
+   }
+  },
+  "counts": {
+   "content": 193,
+   "blocked": 62,
+   "app_shell": 39,
+   "empty": 2
+  },
+  "agreement": {
+   "agreed": 257,
+   "adjudicated": 39,
+   "unresolved": 0
+  },
+  "kappa": 0.7508,
+  "spendUsd": 0.773219,
+  "maxUsd": 5
+ },
+ "labels": [
+  {
+   "pageId": "article-arstechnica-com-6335e5a0",
+   "url": "https://arstechnica.com/gadgets/2026/12/discord-is-ditching-electron-for-a-new-rust-based-client/",
+   "host": "arstechnica.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-arstechnica-com-ad5cfe47",
+   "url": "https://arstechnica.com/health/2026/12/report-healthcare-ceos-made-17m-on-average-last-year-a-19-increase/",
+   "host": "arstechnica.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-arstechnica-com-4585ec5f",
+   "url": "https://arstechnica.com/space/2026/12/astronaut-others-letters-to-arthur-c-clarke-need-your-help-digitizing/",
+   "host": "arstechnica.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-arstechnica-com-b5b044b8",
+   "url": "https://arstechnica.com/space/2026/12/for-sale-custom-space-program-ready-to-launch/",
+   "host": "arstechnica.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-blog-cloudflare-com-2facd0b0",
+   "url": "https://blog.cloudflare.com/open-sourcing-infire/",
+   "host": "blog.cloudflare.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-blog-cloudflare-com-136ecec6",
+   "url": "https://blog.cloudflare.com/pq-your-domain/",
+   "host": "blog.cloudflare.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-css-tricks-com-f302cf12",
+   "url": "https://css-tricks.com/almanac/pseudo-selectors/h/highlight/",
+   "host": "css-tricks.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-css-tricks-com-f065ab79",
+   "url": "https://css-tricks.com/styling-audio-video-css/",
+   "host": "css-tricks.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-de-wikipedia-org-eff9f805",
+   "url": "https://de.wikipedia.org/wiki/Berlin",
+   "host": "de.wikipedia.org",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-en-wikipedia-org-abafe45b",
+   "url": "https://en.wikipedia.org/wiki/Alan_Turing",
+   "host": "en.wikipedia.org",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-en-wikipedia-org-48c053f4",
+   "url": "https://en.wikipedia.org/wiki/Robots.txt",
+   "host": "en.wikipedia.org",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-en-wikipedia-org-9e0c729b",
+   "url": "https://en.wikipedia.org/wiki/Web_scraping",
+   "host": "en.wikipedia.org",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-jvns-ca-788c38c0",
+   "url": "https://jvns.ca/blog/2023/08/03/behind--hello-world/",
+   "host": "jvns.ca",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-martinfowler-com-87183b91",
+   "url": "https://martinfowler.com/articles/microservices.html",
+   "host": "martinfowler.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-science-nasa-gov-e03642c0",
+   "url": "https://science.nasa.gov/image-article/apod-2026-december-12-phaethons-brood/",
+   "host": "science.nasa.gov",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-simonwillison-net-34a90ca5",
+   "url": "https://simonwillison.net/2024/Dec/31/llms-in-2024/",
+   "host": "simonwillison.net",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-smashingmagazine-com-9d9f549a",
+   "url": "https://smashingmagazine.com/2026/12/maturing-design-systems-pre-release/",
+   "host": "smashingmagazine.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-smashingmagazine-com-d88bd943",
+   "url": "https://smashingmagazine.com/2026/12/moving-beyond-flat-design-interactive-experiences/",
+   "host": "smashingmagazine.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-techcrunch-com-98d7f904",
+   "url": "https://techcrunch.com/2026/12/12/brooklyns-pioneer-works-says-its-deeply-sorry-for-hosting-palantir-party/",
+   "host": "techcrunch.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-techcrunch-com-1e4261bd",
+   "url": "https://techcrunch.com/2026/12/12/done-obsessing-over-spotify-wrapped-meet-the-copycats/",
+   "host": "techcrunch.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-techcrunch-com-448c1ad5",
+   "url": "https://techcrunch.com/2026/12/12/google-may-have-paused-its-work-with-data-labeling-startup-mercor/",
+   "host": "techcrunch.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-aljazeera-com-02453f63",
+   "url": "https://www.aljazeera.com/news/2026/12/13/trump-says-milwaukee-mosque-shooting-terrible-thing",
+   "host": "aljazeera.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-bbc-co-uk-f52f7a30",
+   "url": "https://www.bbc.co.uk/news/articles/c6vg2xje8mz2o",
+   "host": "bbc.co.uk",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-bbc-co-uk-cbc02799",
+   "url": "https://www.bbc.co.uk/news/articles/cm5y14z7rdp5o",
+   "host": "bbc.co.uk",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-bbc-co-uk-c450bd32",
+   "url": "https://www.bbc.co.uk/news/articles/cm62p9gw82kyo",
+   "host": "bbc.co.uk",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-bbc-co-uk-9f4b09fb",
+   "url": "https://www.bbc.co.uk/news/articles/cw80820g2ppko",
+   "host": "bbc.co.uk",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-britannica-com-5c05b2a9",
+   "url": "https://www.britannica.com/science/photosynthesis",
+   "host": "britannica.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "article-cbsnews-com-0f194189",
+   "url": "https://www.cbsnews.com/news/house-districts-flipped-2026-midterm-elections/",
+   "host": "cbsnews.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-cbsnews-com-d54f75cc",
+   "url": "https://www.cbsnews.com/news/louisiana-house-runoffs-republicans-win-midterm-seats/",
+   "host": "cbsnews.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-dw-com-b572d84e",
+   "url": "https://www.dw.com/en/g20-summit-us-downplays-expectations-for-trump-xi-dinner/a-80210928",
+   "host": "dw.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-dw-com-fdcaf476",
+   "url": "https://www.dw.com/en/haiti-gang-violence-near-capital-city-sees-thousands-evacuated/a-80210976",
+   "host": "dw.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-economist-com-b43ccc07",
+   "url": "https://www.economist.com/britain/2026/12/12/andy-burnham-promised-to-end-rough-sleeping-by-christmas",
+   "host": "economist.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "article-economist-com-b7d6ca02",
+   "url": "https://www.economist.com/united-states/2026/12/12/a-series-of-sordid-scandals-discredits-american-sports-betting",
+   "host": "economist.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "article-nytimes-com-b927c15a",
+   "url": "https://www.nytimes.com/2026/12/12/us/politics/12pol-louisiana-5th-district-runoff.html",
+   "host": "nytimes.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "article-nytimes-com-d3f0f775",
+   "url": "https://www.nytimes.com/2026/12/12/us/politics/abortion-rights-midterm-results.html",
+   "host": "nytimes.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "article-nytimes-com-fc7666aa",
+   "url": "https://www.nytimes.com/2026/12/12/us/politics/who-will-be-next-race-for-president-is-the-most-wide-open-in-generations.html",
+   "host": "nytimes.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "h2h-confident-wrong"
+   ]
+  },
+  {
+   "pageId": "article-quantamagazine-org-b68e8522",
+   "url": "https://www.quantamagazine.org/",
+   "host": "quantamagazine.org",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-scientificamerican-com-ecdb6629",
+   "url": "https://www.scientificamerican.com/",
+   "host": "scientificamerican.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-theguardian-com-ddfaa3eb",
+   "url": "https://www.theguardian.com/environment/2026/dec/10/top-retailers-sold-real-ostrich-feathers-labelled-as-fake-investigation-finds",
+   "host": "theguardian.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-theguardian-com-329c0f98",
+   "url": "https://www.theguardian.com/uk-news/2026/dec/10/home-office-bans-all-eritreans-uk-visits",
+   "host": "theguardian.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-theguardian-com-b0137051",
+   "url": "https://www.theguardian.com/uk-news/2026/dec/11/eritrea-condemns-uks-visa-ban-over-migrant-returns",
+   "host": "theguardian.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-theguardian-com-367ab0ba",
+   "url": "https://www.theguardian.com/world/2026/dec/10/starvation-used-as-a-weapon-of-war-in-sudan-investigators",
+   "host": "theguardian.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-theverge-com-6cdfccfe",
+   "url": "https://www.theverge.com/ai-artificial-intelligence/1055420/researchers-derailed-ai-cyberattacks-with-video-games",
+   "host": "theverge.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-theverge-com-145f5dd3",
+   "url": "https://www.theverge.com/report/1055225/openai-chatgpt-water-electricity-disclosures",
+   "host": "theverge.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-theverge-com-a9bb80f0",
+   "url": "https://www.theverge.com/reviews/694948/best-switch-2-glass-screen-protector-glossy-matte",
+   "host": "theverge.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-wired-com-e11c8252",
+   "url": "https://www.wired.com/story/kernel-panic-jen-easterly-ai-encryption-security/",
+   "host": "wired.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-wired-com-b05b047f",
+   "url": "https://www.wired.com/story/the-arctic-gets-a-failing-report-card-for-2026/",
+   "host": "wired.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "article-wired-com-82177d3a",
+   "url": "https://www.wired.com/story/zombie-planets-appear-to-harbor-life-but-that-may-be-an-illusion/",
+   "host": "wired.com",
+   "stratum": "article",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "challenge-medium-com-7a4c8a0f",
+   "url": "https://medium.com/tag/programming",
+   "host": "medium.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-stockx-com-b768b9fa",
+   "url": "https://stockx.com/",
+   "host": "stockx.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-adidas-com-f3044c7c",
+   "url": "https://www.adidas.com/us",
+   "host": "adidas.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-aliexpress-com-b4289d59",
+   "url": "https://www.aliexpress.com/",
+   "host": "aliexpress.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-apartments-com-cbec3eae",
+   "url": "https://www.apartments.com/",
+   "host": "apartments.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-autotrader-com-cad45974",
+   "url": "https://www.autotrader.com/",
+   "host": "autotrader.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "error",
+    "b": "blocked",
+    "adj": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-bestbuy-com-98024e21",
+   "url": "https://www.bestbuy.com/",
+   "host": "bestbuy.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-booking-com-10e1acb0",
+   "url": "https://www.booking.com/",
+   "host": "booking.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-capterra-com-54fd43b8",
+   "url": "https://www.capterra.com/",
+   "host": "capterra.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-carmax-com-2879f1e1",
+   "url": "https://www.carmax.com/",
+   "host": "carmax.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-cars-com-70bf3169",
+   "url": "https://www.cars.com/",
+   "host": "cars.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-chegg-com-8e62e39f",
+   "url": "https://www.chegg.com/",
+   "host": "chegg.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "h2h-confident-wrong"
+   ]
+  },
+  {
+   "pageId": "challenge-costco-com-1290248f",
+   "url": "https://www.costco.com/",
+   "host": "costco.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "challenge-coursehero-com-f0d7fe69",
+   "url": "https://www.coursehero.com/",
+   "host": "coursehero.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-crunchbase-com-ecb371ae",
+   "url": "https://www.crunchbase.com/",
+   "host": "crunchbase.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-doordash-com-7abe6bdc",
+   "url": "https://www.doordash.com/",
+   "host": "doordash.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-etsy-com-bfc328c7",
+   "url": "https://www.etsy.com/",
+   "host": "etsy.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-expedia-com-9a934ee9",
+   "url": "https://www.expedia.com/",
+   "host": "expedia.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "h2h-confident-wrong"
+   ]
+  },
+  {
+   "pageId": "challenge-fiverr-com-c6ee6a3b",
+   "url": "https://www.fiverr.com/",
+   "host": "fiverr.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-footlocker-com-ef248ff8",
+   "url": "https://www.footlocker.com/",
+   "host": "footlocker.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-g2-com-4bc829fa",
+   "url": "https://www.g2.com/categories/crm",
+   "host": "g2.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-genius-com-3ebabf53",
+   "url": "https://www.genius.com/",
+   "host": "genius.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-glassdoor-com-cc622348",
+   "url": "https://www.glassdoor.com/Job/index.htm",
+   "host": "glassdoor.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-grubhub-com-41ee2642",
+   "url": "https://www.grubhub.com/",
+   "host": "grubhub.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-hermes-com-92909133",
+   "url": "https://www.hermes.com/us/en/",
+   "host": "hermes.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-homedepot-com-1ea66232",
+   "url": "https://www.homedepot.com/",
+   "host": "homedepot.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-idealista-com-38bc4f8a",
+   "url": "https://www.idealista.com/",
+   "host": "idealista.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-indeed-com-45a28750",
+   "url": "https://www.indeed.com/jobs?q=engineer",
+   "host": "indeed.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-investing-com-70691492",
+   "url": "https://www.investing.com/",
+   "host": "investing.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-kayak-com-6aaf5714",
+   "url": "https://www.kayak.com/",
+   "host": "kayak.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-kohls-com-78b29894",
+   "url": "https://www.kohls.com/",
+   "host": "kohls.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-leboncoin-fr-2f7fb314",
+   "url": "https://www.leboncoin.fr/",
+   "host": "leboncoin.fr",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-lowes-com-f9e9e06b",
+   "url": "https://www.lowes.com/",
+   "host": "lowes.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-macys-com-5f02ec59",
+   "url": "https://www.macys.com/",
+   "host": "macys.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-monster-com-e1f51f03",
+   "url": "https://www.monster.com/",
+   "host": "monster.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "h2h-confident-wrong"
+   ]
+  },
+  {
+   "pageId": "challenge-newegg-com-9191dffa",
+   "url": "https://www.newegg.com/",
+   "host": "newegg.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-nike-com-edbc337b",
+   "url": "https://www.nike.com/w/mens-shoes-nik1zy7ok",
+   "host": "nike.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-nordstrom-com-c4787314",
+   "url": "https://www.nordstrom.com/",
+   "host": "nordstrom.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "blocked",
+    "adj": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-priceline-com-5975f850",
+   "url": "https://www.priceline.com/",
+   "host": "priceline.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-quora-com-1a78e55d",
+   "url": "https://www.quora.com/",
+   "host": "quora.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-realtor-com-dc6d68f2",
+   "url": "https://www.realtor.com/",
+   "host": "realtor.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-redfin-com-1aeca147",
+   "url": "https://www.redfin.com/",
+   "host": "redfin.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-sephora-com-cf2ae1b3",
+   "url": "https://www.sephora.com/",
+   "host": "sephora.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-shein-com-19d0c9f6",
+   "url": "https://www.shein.com/",
+   "host": "shein.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-similarweb-com-3909d662",
+   "url": "https://www.similarweb.com/",
+   "host": "similarweb.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-stubhub-com-d49c8176",
+   "url": "https://www.stubhub.com/",
+   "host": "stubhub.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page",
+    "h2h-confident-wrong"
+   ]
+  },
+  {
+   "pageId": "challenge-target-com-562d46a4",
+   "url": "https://www.target.com/",
+   "host": "target.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "content",
+    "b": "app_shell",
+    "adj": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-temu-com-23b5a136",
+   "url": "https://www.temu.com/",
+   "host": "temu.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-ticketmaster-com-9c36f36e",
+   "url": "https://www.ticketmaster.com/",
+   "host": "ticketmaster.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-tripadvisor-com-788e2443",
+   "url": "https://www.tripadvisor.com/",
+   "host": "tripadvisor.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-ubereats-com-d5b00ebd",
+   "url": "https://www.ubereats.com/",
+   "host": "ubereats.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "challenge-udemy-com-2e98d4b3",
+   "url": "https://www.udemy.com/",
+   "host": "udemy.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-ulta-com-13508fae",
+   "url": "https://www.ulta.com/",
+   "host": "ulta.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-vinted-com-e983a36e",
+   "url": "https://www.vinted.com/",
+   "host": "vinted.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "app_shell",
+    "b": "content",
+    "adj": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-walmart-com-dee28653",
+   "url": "https://www.walmart.com/ip/Apple-AirPods-Pro-2/5689919121",
+   "host": "walmart.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "challenge-wayfair-com-4e989dbe",
+   "url": "https://www.wayfair.com/",
+   "host": "wayfair.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "challenge-zillow-com-7f7eea18",
+   "url": "https://www.zillow.com/homes/for_sale/",
+   "host": "zillow.com",
+   "stratum": "challenge",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "docs-developer-mozilla-org-b7c4e9d5",
+   "url": "https://developer.mozilla.org/en-US/docs/Web/HTML",
+   "host": "developer.mozilla.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-developer-mozilla-org-3f3b2b70",
+   "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/429",
+   "host": "developer.mozilla.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-developer-mozilla-org-11bfade7",
+   "url": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map",
+   "host": "developer.mozilla.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-developers-cloudflare-com-1168eca3",
+   "url": "https://developers.cloudflare.com/workers/",
+   "host": "developers.cloudflare.com",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-doc-rust-lang-org-0c97c6f1",
+   "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+   "host": "doc.rust-lang.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-docs-aws-amazon-com-e380da8d",
+   "url": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html",
+   "host": "docs.aws.amazon.com",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-docs-djangoproject-com-7054e832",
+   "url": "https://docs.djangoproject.com/en/5.1/topics/db/models/",
+   "host": "docs.djangoproject.com",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-docs-docker-com-5bebd759",
+   "url": "https://docs.docker.com/get-started/docker-overview/",
+   "host": "docs.docker.com",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-docs-github-com-c1ddbc36",
+   "url": "https://docs.github.com/en/actions/writing-workflows/quickstart",
+   "host": "docs.github.com",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-docs-python-org-eb33d36d",
+   "url": "https://docs.python.org/3/library/asyncio.html",
+   "host": "docs.python.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-docs-python-org-5447a472",
+   "url": "https://docs.python.org/3/tutorial/datastructures.html",
+   "host": "docs.python.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-docs-stripe-com-dcf346de",
+   "url": "https://docs.stripe.com/payments/accept-a-payment",
+   "host": "docs.stripe.com",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-fastapi-tiangolo-com-1d1f5505",
+   "url": "https://fastapi.tiangolo.com/tutorial/first-steps/",
+   "host": "fastapi.tiangolo.com",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-git-scm-com-48abaed1",
+   "url": "https://git-scm.com/docs/git-rebase",
+   "host": "git-scm.com",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-go-dev-5d82dc9a",
+   "url": "https://go.dev/doc/effective_go",
+   "host": "go.dev",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-kubernetes-io-6ed556c1",
+   "url": "https://kubernetes.io/docs/concepts/workloads/pods/",
+   "host": "kubernetes.io",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-learn-microsoft-com-8908ff60",
+   "url": "https://learn.microsoft.com/en-us/dotnet/csharp/tour-of-csharp/",
+   "host": "learn.microsoft.com",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-nextjs-org-f12b7e8a",
+   "url": "https://nextjs.org/docs/app/getting-started/installation",
+   "host": "nextjs.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-nodejs-org-e592a8e6",
+   "url": "https://nodejs.org/api/fs.html",
+   "host": "nodejs.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-nodejs-org-a65debc2",
+   "url": "https://nodejs.org/en/learn/getting-started/introduction-to-nodejs",
+   "host": "nodejs.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-pkg-go-dev-75405f80",
+   "url": "https://pkg.go.dev/net/http",
+   "host": "pkg.go.dev",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-playwright-dev-766bc9d6",
+   "url": "https://playwright.dev/docs/intro",
+   "host": "playwright.dev",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-react-dev-d02f06ba",
+   "url": "https://react.dev/reference/react/useState",
+   "host": "react.dev",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-redis-io-f7943ddb",
+   "url": "https://redis.io/docs/latest/develop/data-types/strings/",
+   "host": "redis.io",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-ruby-doc-org-bb136b97",
+   "url": "https://ruby-doc.org/3.3/String.html",
+   "host": "ruby-doc.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-svelte-dev-3f14ed56",
+   "url": "https://svelte.dev/docs/svelte/overview",
+   "host": "svelte.dev",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-tailwindcss-com-0caf63ce",
+   "url": "https://tailwindcss.com/docs/installation",
+   "host": "tailwindcss.com",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-vuejs-org-3b5e9f05",
+   "url": "https://vuejs.org/guide/essentials/reactivity-fundamentals.html",
+   "host": "vuejs.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-postgresql-org-b53c0844",
+   "url": "https://www.postgresql.org/docs/current/sql-select.html",
+   "host": "postgresql.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-sqlite-org-a1ebb4cb",
+   "url": "https://www.sqlite.org/lang_select.html",
+   "host": "sqlite.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "docs-typescriptlang-org-b8c0426b",
+   "url": "https://www.typescriptlang.org/docs/handbook/2/generics.html",
+   "host": "typescriptlang.org",
+   "stratum": "docs",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-boards-greenhouse-io-05558cd5",
+   "url": "https://boards.greenhouse.io/cloudflare/jobs/8392878",
+   "host": "boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-boards-greenhouse-io-4b4c30a4",
+   "url": "https://boards.greenhouse.io/cloudflare/jobs/8398623",
+   "host": "boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-boards-greenhouse-io-bf808451",
+   "url": "https://boards.greenhouse.io/cloudflare/jobs/8419243",
+   "host": "boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-boards-greenhouse-io-bd1531f0",
+   "url": "https://boards.greenhouse.io/figma/jobs/5426468004",
+   "host": "boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-boards-greenhouse-io-2e71d3c8",
+   "url": "https://boards.greenhouse.io/figma/jobs/5579204004",
+   "host": "boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-boards-greenhouse-io-eb4da961",
+   "url": "https://boards.greenhouse.io/figma/jobs/6280374004",
+   "host": "boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "job-careers-airbnb-com-1a83a2f8",
+   "url": "https://careers.airbnb.com/positions/7789554",
+   "host": "careers.airbnb.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-careers-airbnb-com-aca292c1",
+   "url": "https://careers.airbnb.com/positions/8345532",
+   "host": "careers.airbnb.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-careers-airbnb-com-490a321e",
+   "url": "https://careers.airbnb.com/positions/8365363",
+   "host": "careers.airbnb.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-careers-duolingo-com-0738217f",
+   "url": "https://careers.duolingo.com/jobs/8851677002",
+   "host": "careers.duolingo.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-careers-duolingo-com-32fc35f9",
+   "url": "https://careers.duolingo.com/jobs/8881612002",
+   "host": "careers.duolingo.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-careers-duolingo-com-611e20fb",
+   "url": "https://careers.duolingo.com/jobs/8928712002",
+   "host": "careers.duolingo.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-job-boards-greenhouse-io-b2d24cc4",
+   "url": "https://job-boards.greenhouse.io/discord/jobs/8927168002",
+   "host": "job-boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-job-boards-greenhouse-io-d0fee223",
+   "url": "https://job-boards.greenhouse.io/discord/jobs/8945798002",
+   "host": "job-boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-job-boards-greenhouse-io-8de4d3c2",
+   "url": "https://job-boards.greenhouse.io/discord/jobs/8979792002",
+   "host": "job-boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-job-boards-greenhouse-io-b43ee133",
+   "url": "https://job-boards.greenhouse.io/gitlab/jobs/8704363002",
+   "host": "job-boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-job-boards-greenhouse-io-afe7eb44",
+   "url": "https://job-boards.greenhouse.io/gitlab/jobs/8940898002",
+   "host": "job-boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-job-boards-greenhouse-io-bfec6fa8",
+   "url": "https://job-boards.greenhouse.io/gitlab/jobs/8962191002",
+   "host": "job-boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-job-boards-greenhouse-io-b458843b",
+   "url": "https://job-boards.greenhouse.io/reddit/jobs/8337323",
+   "host": "job-boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-job-boards-greenhouse-io-2a56b67c",
+   "url": "https://job-boards.greenhouse.io/reddit/jobs/8404171",
+   "host": "job-boards.greenhouse.io",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-jobs-ashbyhq-com-5edbcab5",
+   "url": "https://jobs.ashbyhq.com/linear/069c4628-88d7-4e4d-b393-c996fc7f3076",
+   "host": "jobs.ashbyhq.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-jobs-ashbyhq-com-4fa91bfc",
+   "url": "https://jobs.ashbyhq.com/linear/cd5ae036-0223-427a-b038-ba16ef9dcb32",
+   "host": "jobs.ashbyhq.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-jobs-ashbyhq-com-f59ebbe6",
+   "url": "https://jobs.ashbyhq.com/linear/d3bc1ced-3ce4-4086-a050-555055dbb1ff",
+   "host": "jobs.ashbyhq.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-jobs-ashbyhq-com-31e9ed38",
+   "url": "https://jobs.ashbyhq.com/notion/05e14247-17c4-4e98-9a13-53828a4e2f13",
+   "host": "jobs.ashbyhq.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-jobs-ashbyhq-com-076bf2fe",
+   "url": "https://jobs.ashbyhq.com/notion/1fc309c8-da20-4ff2-84c7-8b863ece2b0a",
+   "host": "jobs.ashbyhq.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-jobs-ashbyhq-com-aa6d3e91",
+   "url": "https://jobs.ashbyhq.com/notion/939da8ac-3f55-4e23-8b13-ed4867a8f4e0",
+   "host": "jobs.ashbyhq.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-jobs-ashbyhq-com-32073b92",
+   "url": "https://jobs.ashbyhq.com/ramp/34413f8d-26bf-4bbc-8ade-eb309a0e2245",
+   "host": "jobs.ashbyhq.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-jobs-ashbyhq-com-3fa33138",
+   "url": "https://jobs.ashbyhq.com/ramp/707d5f91-bcf7-42b2-a0e6-8130bf13e56b",
+   "host": "jobs.ashbyhq.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-jobs-ashbyhq-com-2c52a71c",
+   "url": "https://jobs.ashbyhq.com/ramp/f564dcf9-9390-4a3f-896f-8047a5086040",
+   "host": "jobs.ashbyhq.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "app_shell",
+    "b": "app_shell"
+   }
+  },
+  {
+   "pageId": "job-jobs-dropbox-com-6e9d3bbe",
+   "url": "https://jobs.dropbox.com/listing/8328511",
+   "host": "jobs.dropbox.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-jobs-dropbox-com-c5f4911e",
+   "url": "https://jobs.dropbox.com/listing/8393442",
+   "host": "jobs.dropbox.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-jobs-dropbox-com-9bbd0e83",
+   "url": "https://jobs.dropbox.com/listing/8433783",
+   "host": "jobs.dropbox.com",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-jobs-lever-co-9dc5ad82",
+   "url": "https://jobs.lever.co/palantir/0ccbe620-a3ef-41d1-a5c4-68e56b3c91d0",
+   "host": "jobs.lever.co",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-jobs-lever-co-14aecb48",
+   "url": "https://jobs.lever.co/palantir/6ed76ce8-4156-4b60-b120-403538bd66cd",
+   "host": "jobs.lever.co",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "job-jobs-lever-co-8975b11c",
+   "url": "https://jobs.lever.co/palantir/ac978161-6f46-4f6b-ad9e-a258e642751c",
+   "host": "jobs.lever.co",
+   "stratum": "job",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "listing-arxiv-org-22bd7473",
+   "url": "https://arxiv.org/list/cs.AI/recent",
+   "host": "arxiv.org",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-books-toscrape-com-7a33b989",
+   "url": "https://books.toscrape.com/catalogue/category/books/mystery_3/index.html",
+   "host": "books.toscrape.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page",
+    "h2h-confident-wrong"
+   ]
+  },
+  {
+   "pageId": "listing-dev-to-780a0193",
+   "url": "https://dev.to/t/javascript",
+   "host": "dev.to",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-en-wikipedia-org-9bb3455c",
+   "url": "https://en.wikipedia.org/wiki/Category:Web_scraping",
+   "host": "en.wikipedia.org",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-github-com-47c3f2e2",
+   "url": "https://github.com/topics/web-scraping",
+   "host": "github.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-github-com-fb41898e",
+   "url": "https://github.com/trending",
+   "host": "github.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-huggingface-co-ac64605e",
+   "url": "https://huggingface.co/models",
+   "host": "huggingface.co",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-job-boards-greenhouse-io-f4d9cfbc",
+   "url": "https://job-boards.greenhouse.io/gitlab",
+   "host": "job-boards.greenhouse.io",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-jobs-ashbyhq-com-ed039c76",
+   "url": "https://jobs.ashbyhq.com/linear",
+   "host": "jobs.ashbyhq.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "listing-jobs-lever-co-58d6cc63",
+   "url": "https://jobs.lever.co/palantir",
+   "host": "jobs.lever.co",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-news-ycombinator-com-0f63a2a5",
+   "url": "https://news.ycombinator.com/",
+   "host": "news.ycombinator.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-news-ycombinator-com-93d8c81a",
+   "url": "https://news.ycombinator.com/newest",
+   "host": "news.ycombinator.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-quotes-toscrape-com-2123769e",
+   "url": "https://quotes.toscrape.com/",
+   "host": "quotes.toscrape.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-sfbay-craigslist-org-5e701cee",
+   "url": "https://sfbay.craigslist.org/search/sss?query=bike",
+   "host": "sfbay.craigslist.org",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-stackoverflow-com-85247ef4",
+   "url": "https://stackoverflow.com/questions/tagged/javascript",
+   "host": "stackoverflow.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-store-steampowered-com-1df20ea6",
+   "url": "https://store.steampowered.com/search/?term=puzzle",
+   "host": "store.steampowered.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-allbirds-com-8dae1218",
+   "url": "https://www.allbirds.com/collections/mens",
+   "host": "allbirds.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-amazon-com-b3727db0",
+   "url": "https://www.amazon.com/s?k=usb+c+cable",
+   "host": "amazon.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-bbc-com-f405a9e3",
+   "url": "https://www.bbc.com/news/technology",
+   "host": "bbc.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-npmjs-com-ee402e2f",
+   "url": "https://www.npmjs.com/search?q=scraper",
+   "host": "npmjs.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "listing-producthunt-com-bf9594a5",
+   "url": "https://www.producthunt.com/",
+   "host": "producthunt.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "listing-rottentomatoes-com-dc121794",
+   "url": "https://www.rottentomatoes.com/browse/movies_in_theaters/",
+   "host": "rottentomatoes.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-taylorstitch-com-6167c8a8",
+   "url": "https://www.taylorstitch.com/collections/mens-shirts",
+   "host": "taylorstitch.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "listing-tentree-com-e2f4b1b4",
+   "url": "https://www.tentree.com/collections/mens",
+   "host": "tentree.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "listing-theguardian-com-3d00ac8e",
+   "url": "https://www.theguardian.com/technology",
+   "host": "theguardian.com",
+   "stratum": "listing",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "product-addons-mozilla-org-26d36211",
+   "url": "https://addons.mozilla.org/en-US/firefox/addon/ublock-origin/",
+   "host": "addons.mozilla.org",
+   "stratum": "product",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "app_shell",
+    "b": "blocked",
+    "adj": "blocked"
+   }
+  },
+  {
+   "pageId": "product-apps-apple-com-52ea227e",
+   "url": "https://apps.apple.com/us/app/spotify-music-and-podcasts/id324684580",
+   "host": "apps.apple.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-books-toscrape-com-8496bf8d",
+   "url": "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html",
+   "host": "books.toscrape.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-books-toscrape-com-9ce5c6cb",
+   "url": "https://books.toscrape.com/catalogue/tipping-the-velvet_999/index.html",
+   "host": "books.toscrape.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-chromewebstore-google-com-952daf0d",
+   "url": "https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh",
+   "host": "chromewebstore.google.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-colourpop-com-34916713",
+   "url": "https://colourpop.com/products/cry-baby-liner-copy",
+   "host": "colourpop.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-colourpop-com-373de43e",
+   "url": "https://colourpop.com/products/new-years-2027-mystery-box",
+   "host": "colourpop.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-kotn-com-de86d090",
+   "url": "https://kotn.com/products/womens-crossover-3-4-sleeve-top-in-periwinkle",
+   "host": "kotn.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-kotn-com-ce16bc13",
+   "url": "https://kotn.com/products/womens-crossover-3-4-sleeve-top-in-prism-violet",
+   "host": "kotn.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-kyliecosmetics-com-90071338",
+   "url": "https://kyliecosmetics.com/products/build-your-own-lip-bundle",
+   "host": "kyliecosmetics.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "error",
+    "b": "content",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "product-kyliecosmetics-com-6b9c9d4e",
+   "url": "https://kyliecosmetics.com/products/mood-stones-fold-over-pouch",
+   "host": "kyliecosmetics.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "content",
+    "b": "app_shell",
+    "adj": "content"
+   }
+  },
+  {
+   "pageId": "product-marketplace-visualstudio-com-760d41eb",
+   "url": "https://marketplace.visualstudio.com/items?itemName=esbenp.prettier-vscode",
+   "host": "marketplace.visualstudio.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-play-google-com-c8585f07",
+   "url": "https://play.google.com/store/apps/details?id=com.spotify.music",
+   "host": "play.google.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-pypi-org-dc3b28ef",
+   "url": "https://pypi.org/project/requests/",
+   "host": "pypi.org",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-rothys-com-d9ef74f8",
+   "url": "https://rothys.com/products/classic-tote-bag-cheetah-stripe",
+   "host": "rothys.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-rothys-com-067cf184",
+   "url": "https://rothys.com/products/womens-cozy-bit-loafer-mule-revelvet-black",
+   "host": "rothys.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-store-steampowered-com-e1cb8fb3",
+   "url": "https://store.steampowered.com/app/413150/Stardew_Valley/",
+   "host": "store.steampowered.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-store-steampowered-com-058cceb7",
+   "url": "https://store.steampowered.com/app/620/Portal_2/",
+   "host": "store.steampowered.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-ugmonk-com-c666880e",
+   "url": "https://ugmonk.com/products/2027-maven-calendar-prints",
+   "host": "ugmonk.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "app_shell",
+    "b": "content",
+    "adj": "content"
+   }
+  },
+  {
+   "pageId": "product-ugmonk-com-65d1cbd7",
+   "url": "https://ugmonk.com/products/the-ultimate-analog-bundle-silver",
+   "host": "ugmonk.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-allbirds-com-a0c064f1",
+   "url": "https://www.allbirds.com/products/mens-varsity-jersey-light-grey-verdant-green",
+   "host": "allbirds.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-allbirds-com-57bce9cb",
+   "url": "https://www.allbirds.com/products/womens-recycled-tee-logo",
+   "host": "allbirds.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-beardbrand-com-f0e0252a",
+   "url": "https://www.beardbrand.com/products/bold-fortune-classic-beard-bundle",
+   "host": "beardbrand.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-beardbrand-com-8b199158",
+   "url": "https://www.beardbrand.com/products/old-money-classic-beard-bundle",
+   "host": "beardbrand.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-burrow-com-faf52368",
+   "url": "https://www.burrow.com/products/overcast-fractured-pillow-cover",
+   "host": "burrow.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-burrow-com-80c2c8e0",
+   "url": "https://www.burrow.com/products/woven-cotton-throw",
+   "host": "burrow.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-deathwishcoffee-com-94fe73d0",
+   "url": "https://www.deathwishcoffee.com/products/dark-spirits-long-sleeve",
+   "host": "deathwishcoffee.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-deathwishcoffee-com-741f2ce7",
+   "url": "https://www.deathwishcoffee.com/products/deck-the-decals-sticker-pack",
+   "host": "deathwishcoffee.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-gutenberg-org-d871f6b2",
+   "url": "https://www.gutenberg.org/ebooks/1342",
+   "host": "gutenberg.org",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-gutenberg-org-c4f284cf",
+   "url": "https://www.gutenberg.org/ebooks/84",
+   "host": "gutenberg.org",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-huel-com-86d9a64c",
+   "url": "https://www.huel.com/products/huel-hot-savory-spicy-indian-curry-outlet",
+   "host": "huel.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "empty",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "empty",
+    "b": "empty"
+   }
+  },
+  {
+   "pageId": "product-huel-com-6effe963",
+   "url": "https://www.huel.com/products/huel-hot-savory-yellow-coconut-curry-outlet",
+   "host": "huel.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "empty",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "empty",
+    "b": "empty"
+   },
+   "hardNegative": [
+    "h2h-confident-wrong"
+   ]
+  },
+  {
+   "pageId": "product-ikea-com-1d7dc451",
+   "url": "https://www.ikea.com/us/en/p/billy-bookcase-white-00263850/",
+   "host": "ikea.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-koio-co-7ffed714",
+   "url": "https://www.koio.co/products/capri-in-antica-caffe",
+   "host": "koio.co",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-koio-co-41ecdba3",
+   "url": "https://www.koio.co/products/monza-in-birch",
+   "host": "koio.co",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-mvmt-com-dda1a072",
+   "url": "https://www.mvmt.com/products/legacy-slim-automatic-emerald-green-42mm-28000341",
+   "host": "mvmt.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "app_shell",
+    "b": "content",
+    "adj": "content"
+   }
+  },
+  {
+   "pageId": "product-mvmt-com-21417fdd",
+   "url": "https://www.mvmt.com/products/odyssey-ii-carnation-gold-25mm-28000352",
+   "host": "mvmt.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "app_shell",
+    "b": "content",
+    "adj": "content"
+   }
+  },
+  {
+   "pageId": "product-nativecos-com-81c4c965",
+   "url": "https://www.nativecos.com/products/last-chance-body-scrub",
+   "host": "nativecos.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-nativecos-com-7631ab9f",
+   "url": "https://www.nativecos.com/products/mini-deodorant-3-pack",
+   "host": "nativecos.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-npmjs-com-ee788b12",
+   "url": "https://www.npmjs.com/package/express",
+   "host": "npmjs.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "product-outdoorvoices-com-4d025c13",
+   "url": "https://www.outdoorvoices.com/products/gemini-high-rise-short-grass",
+   "host": "outdoorvoices.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-outdoorvoices-com-af868330",
+   "url": "https://www.outdoorvoices.com/products/w-echo-3-5-short-surf",
+   "host": "outdoorvoices.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-partakefoods-com-88d4d53e",
+   "url": "https://www.partakefoods.com/products/girl-scouts-sparkables",
+   "host": "partakefoods.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-partakefoods-com-a64385b8",
+   "url": "https://www.partakefoods.com/products/mini-chocolate-chip-grahams",
+   "host": "partakefoods.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-puravidabracelets-com-3f1babac",
+   "url": "https://www.puravidabracelets.com/products/kauai-sunrise-multi-mini-braided-bracelet",
+   "host": "puravidabracelets.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-puravidabracelets-com-c18b88d0",
+   "url": "https://www.puravidabracelets.com/products/seafoam-bracelet",
+   "host": "puravidabracelets.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-taylorstitch-com-a0940063",
+   "url": "https://www.taylorstitch.com/products/california-shirt-in-indigo-dot-2612",
+   "host": "taylorstitch.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-taylorstitch-com-6a30c575",
+   "url": "https://www.taylorstitch.com/products/california-shirt-in-washed-indigo-slub-2612",
+   "host": "taylorstitch.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-tentree-com-dc4aef2b",
+   "url": "https://www.tentree.com/products/mesa-sweater-pine-green",
+   "host": "tentree.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-tentree-com-987f3985",
+   "url": "https://www.tentree.com/products/nimbus-insulated-rain-jacket-meteorite-black",
+   "host": "tentree.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "product-thesill-com-e1d4b5f8",
+   "url": "https://www.thesill.com/products/plant-of-the-month-club-pet-friendly",
+   "host": "thesill.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "app_shell",
+    "b": "content",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "product-thesill-com-d75f4ff4",
+   "url": "https://www.thesill.com/products/romeo-and-juliet-cherry-bundle",
+   "host": "thesill.com",
+   "stratum": "product",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   }
+  },
+  {
+   "pageId": "spa-app-diagrams-net-b829faba",
+   "url": "https://app.diagrams.net/",
+   "host": "app.diagrams.net",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "app_shell",
+    "b": "app_shell"
+   }
+  },
+  {
+   "pageId": "spa-app-diagrams-net-b829faba",
+   "url": "https://app.diagrams.net/",
+   "host": "app.diagrams.net",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "app_shell",
+    "b": "app_shell"
+   }
+  },
+  {
+   "pageId": "spa-app-netlify-com-8c789144",
+   "url": "https://app.netlify.com/",
+   "host": "app.netlify.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "spa-app-netlify-com-8c789144",
+   "url": "https://app.netlify.com/",
+   "host": "app.netlify.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "app_shell",
+    "b": "app_shell"
+   }
+  },
+  {
+   "pageId": "spa-bsky-app-ea44298a",
+   "url": "https://bsky.app/profile/nasa.gov",
+   "host": "bsky.app",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "app_shell",
+    "b": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-bsky-app-ea44298a",
+   "url": "https://bsky.app/profile/nasa.gov",
+   "host": "bsky.app",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-codepen-io-032229f8",
+   "url": "https://codepen.io/trending",
+   "host": "codepen.io",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "spa-codepen-io-032229f8",
+   "url": "https://codepen.io/trending",
+   "host": "codepen.io",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "spa-crates-io-232ec28a",
+   "url": "https://crates.io/crates/serde",
+   "host": "crates.io",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-crates-io-232ec28a",
+   "url": "https://crates.io/crates/serde",
+   "host": "crates.io",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-discord-com-77c07ca7",
+   "url": "https://discord.com/app",
+   "host": "discord.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "app_shell",
+    "b": "app_shell"
+   }
+  },
+  {
+   "pageId": "spa-discord-com-77c07ca7",
+   "url": "https://discord.com/app",
+   "host": "discord.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "app_shell",
+    "b": "app_shell"
+   }
+  },
+  {
+   "pageId": "spa-excalidraw-com-85794320",
+   "url": "https://excalidraw.com/",
+   "host": "excalidraw.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "content",
+    "b": "app_shell",
+    "adj": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-excalidraw-com-85794320",
+   "url": "https://excalidraw.com/",
+   "host": "excalidraw.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-linear-app-0d09434b",
+   "url": "https://linear.app/",
+   "host": "linear.app",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-linear-app-0d09434b",
+   "url": "https://linear.app/",
+   "host": "linear.app",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-mastodon-social-6da1740b",
+   "url": "https://mastodon.social/explore",
+   "host": "mastodon.social",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "spa-mastodon-social-6da1740b",
+   "url": "https://mastodon.social/explore",
+   "host": "mastodon.social",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "spa-music-youtube-com-8d73f23c",
+   "url": "https://music.youtube.com/",
+   "host": "music.youtube.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "h2h-confident-wrong"
+   ]
+  },
+  {
+   "pageId": "spa-music-youtube-com-8d73f23c",
+   "url": "https://music.youtube.com/",
+   "host": "music.youtube.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "h2h-confident-wrong"
+   ]
+  },
+  {
+   "pageId": "spa-open-spotify-com-ea9c532a",
+   "url": "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF",
+   "host": "open.spotify.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "spa-open-spotify-com-ea9c532a",
+   "url": "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF",
+   "host": "open.spotify.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "spa-soundcloud-com-31be1d41",
+   "url": "https://soundcloud.com/discover",
+   "host": "soundcloud.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "spa-soundcloud-com-31be1d41",
+   "url": "https://soundcloud.com/discover",
+   "host": "soundcloud.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "spa-stackblitz-com-6d5a929c",
+   "url": "https://stackblitz.com/",
+   "host": "stackblitz.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-stackblitz-com-6d5a929c",
+   "url": "https://stackblitz.com/",
+   "host": "stackblitz.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-vercel-com-843a793e",
+   "url": "https://vercel.com/",
+   "host": "vercel.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-vercel-com-843a793e",
+   "url": "https://vercel.com/",
+   "host": "vercel.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-web-whatsapp-com-3310cc9a",
+   "url": "https://web.whatsapp.com/",
+   "host": "web.whatsapp.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "spa-web-whatsapp-com-3310cc9a",
+   "url": "https://web.whatsapp.com/",
+   "host": "web.whatsapp.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "spa-airbnb-com-cd70b7f4",
+   "url": "https://www.airbnb.com/",
+   "host": "airbnb.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-airbnb-com-cd70b7f4",
+   "url": "https://www.airbnb.com/",
+   "host": "airbnb.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-canva-com-ee76fbba",
+   "url": "https://www.canva.com/",
+   "host": "canva.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "spa-canva-com-ee76fbba",
+   "url": "https://www.canva.com/",
+   "host": "canva.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   }
+  },
+  {
+   "pageId": "spa-duolingo-com-55ce9729",
+   "url": "https://www.duolingo.com/",
+   "host": "duolingo.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-duolingo-com-55ce9729",
+   "url": "https://www.duolingo.com/",
+   "host": "duolingo.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-figma-com-b79c0850",
+   "url": "https://www.figma.com/community",
+   "host": "figma.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "h2h-confident-wrong"
+   ]
+  },
+  {
+   "pageId": "spa-figma-com-b79c0850",
+   "url": "https://www.figma.com/community",
+   "host": "figma.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "blocked",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "blocked",
+    "b": "blocked"
+   },
+   "hardNegative": [
+    "h2h-confident-wrong"
+   ]
+  },
+  {
+   "pageId": "spa-google-com-1b206bc8",
+   "url": "https://www.google.com/maps",
+   "host": "google.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "app_shell",
+    "b": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-google-com-1b206bc8",
+   "url": "https://www.google.com/maps",
+   "host": "google.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "app_shell",
+    "b": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-notion-com-b04d19f2",
+   "url": "https://www.notion.com/",
+   "host": "notion.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-notion-com-b04d19f2",
+   "url": "https://www.notion.com/",
+   "host": "notion.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-tiktok-com-ff0c38a3",
+   "url": "https://www.tiktok.com/@nasa",
+   "host": "tiktok.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   }
+  },
+  {
+   "pageId": "spa-tiktok-com-ff0c38a3",
+   "url": "https://www.tiktok.com/@nasa",
+   "host": "tiktok.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "error",
+    "b": "content",
+    "adj": "content"
+   }
+  },
+  {
+   "pageId": "spa-twitch-tv-f9d8afd0",
+   "url": "https://www.twitch.tv/directory",
+   "host": "twitch.tv",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "empty",
+    "b": "app_shell",
+    "adj": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-twitch-tv-f9d8afd0",
+   "url": "https://www.twitch.tv/directory",
+   "host": "twitch.tv",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b",
+    "sonnet:adjudicator"
+   ],
+   "agreement": "adjudicated",
+   "votes": {
+    "a": "app_shell",
+    "b": "content",
+    "adj": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-youtube-com-693a7ea7",
+   "url": "https://www.youtube.com/@NASA",
+   "host": "youtube.com",
+   "stratum": "spa",
+   "view": "plain",
+   "label": "app_shell",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "app_shell",
+    "b": "app_shell"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  },
+  {
+   "pageId": "spa-youtube-com-693a7ea7",
+   "url": "https://www.youtube.com/@NASA",
+   "host": "youtube.com",
+   "stratum": "spa",
+   "view": "rendered",
+   "label": "content",
+   "labeller": [
+    "haiku:a",
+    "haiku:b"
+   ],
+   "agreement": "agreed",
+   "votes": {
+    "a": "content",
+    "b": "content"
+   },
+   "hardNegative": [
+    "ab-browser-page"
+   ]
+  }
+ ]
+}

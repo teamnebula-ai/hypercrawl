@@ -15,4 +15,6 @@ export * from "./idempotency.js";
 export * from "./verify.js";
 export * from "./runtime.js";
 export * from "./idempotency-pg.js";
+export * from "./catalog.js";
+export * from "./catalog-pg.js";
 export * from "./scripts/index.js";

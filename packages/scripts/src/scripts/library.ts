@@ -9,6 +9,7 @@
 import { structureFingerprint, type StructureFingerprint } from "@hypercrawl/core";
 import type { ScriptDriver } from "../driver.js";
 import { ScriptSchema, type InputValues, type Script } from "../schema.js";
+import { ScriptVersionConflictError, sameScriptContent } from "../catalog.js";
 import { contactForm } from "./form.js";
 import { linkedInPost } from "./linkedin.js";
 import { appLoginCheck } from "./login.js";
@@ -77,25 +78,91 @@ export function buildScript(entry: LibraryEntry, opts: BuildOptions): Script {
   return ScriptSchema.parse(entry.build(opts));
 }
 
-/** Authored scripts by id (process memory). */
+/**
+ * Authored scripts by id, one version line per host (the script's `site.host`): authoring
+ * the same id on a second site starts that site's own line and leaves the first site's
+ * version in place. get() is the latest version, the one that runs. With `host`, every
+ * lookup reads that host's line; without it, the highest version of the id on any host,
+ * ties broken by host name (deterministic, but not a host choice: to run a script for a
+ * page, use resolveScriptForUrl, which matches the page's host and refuses to guess). Catalogs that keep history
+ * (InMemoryScriptCatalog, PostgresScriptCatalog) also answer versions() and getVersion(),
+ * so a healed version can be rolled back (catalog.ts).
+ */
 export interface ScriptCatalog {
-  get(id: string): Promise<Script | undefined>;
+  get(id: string, host?: string): Promise<Script | undefined>;
+  /**
+   * Store `script` at its own version on its own host's line. A stored version is never
+   * replaced: the same content again is a no-op, different content throws ScriptVersionConflictError.
+   */
   put(script: Script): Promise<void>;
   ids(): Promise<string[]>;
+  /** Stored versions of `id` (on `host`'s line when given), ascending. */
+  versions?(id: string, host?: string): Promise<number[]>;
+  getVersion?(id: string, version: number, host?: string): Promise<Script | undefined>;
+  /**
+   * The hosts `id` has a version line on, sorted. A catalog that can hold more than one
+   * host line of an id must answer it: without it, resolveScriptForUrl cannot tell one
+   * line from several and only runs a line that matches the page's host.
+   */
+  hosts?(id: string): Promise<string[]>;
 }
 
+/** Host names compare case-insensitively. */
+export const scriptHostKey = (host: string): string => host.toLowerCase();
+
+/** Authored scripts in process memory, every version of every host's line kept. A restart forgets them. */
 export class InMemoryScriptCatalog implements ScriptCatalog {
-  private scripts = new Map<string, Script>();
+  /** id -> host -> version -> script. */
+  private scripts = new Map<string, Map<string, Map<number, Script>>>();
   constructor(initial: Script[] = []) {
-    for (const s of initial) this.scripts.set(s.id, s);
+    for (const s of initial) this.store(ScriptSchema.parse(s));
   }
-  async get(id: string) {
-    return this.scripts.get(id);
+  private store(script: Script) {
+    let byHost = this.scripts.get(script.id);
+    if (!byHost) this.scripts.set(script.id, (byHost = new Map()));
+    const host = scriptHostKey(script.site.host);
+    let byVersion = byHost.get(host);
+    if (!byVersion) byHost.set(host, (byVersion = new Map()));
+    byVersion.set(script.version, script);
+  }
+  /** The stored versions of `id` on `host`'s line, or on every line when host is undefined. */
+  private lines(id: string, host?: string): Array<Map<number, Script>> {
+    const byHost = this.scripts.get(id);
+    if (!byHost) return [];
+    if (host === undefined) return [...byHost.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, line]) => line);
+    const line = byHost.get(scriptHostKey(host));
+    return line ? [line] : [];
+  }
+  async get(id: string, host?: string) {
+    let best: Script | undefined;
+    for (const line of this.lines(id, host)) {
+      for (const s of line.values()) if (!best || s.version > best.version) best = s;
+    }
+    return best;
   }
   async put(script: Script) {
-    this.scripts.set(script.id, ScriptSchema.parse(script));
+    const s = ScriptSchema.parse(script);
+    const existing = this.lines(s.id, s.site.host)[0]?.get(s.version);
+    if (existing) {
+      if (sameScriptContent(existing, s)) return;
+      throw new ScriptVersionConflictError(s.id, s.version);
+    }
+    this.store(s);
   }
   async ids() {
     return [...this.scripts.keys()].sort();
+  }
+  async hosts(id: string) {
+    return [...(this.scripts.get(id)?.keys() ?? [])].sort();
+  }
+  async versions(id: string, host?: string) {
+    return [...new Set(this.lines(id, host).flatMap((line) => [...line.keys()]))].sort((a, b) => a - b);
+  }
+  async getVersion(id: string, version: number, host?: string) {
+    for (const line of this.lines(id, host)) {
+      const s = line.get(version);
+      if (s) return s;
+    }
+    return undefined;
   }
 }

@@ -12,7 +12,7 @@
  * Memory store: one process (or several server instances in one process, as in
  * tests). Postgres store: `hypercrawl.mcp_session_owners`, tenant-scoped with RLS.
  */
-import { sql } from "drizzle-orm";
+import { sql } from "@hypercrawl/db/orm";
 import { withTenantContext, type Db } from "@hypercrawl/db";
 
 export interface SessionOwnerStore {

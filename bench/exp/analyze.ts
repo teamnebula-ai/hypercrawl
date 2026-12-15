@@ -1,6 +1,25 @@
 /**
  * Phase 5 experiment analysis (PRD §8-§9). Usage:
- *   npx tsx bench/exp/analyze.ts --gold <gold.json> --live <dir> --out <dir> [--holdout]
+ *   npx tsx bench/exp/analyze.ts --gold <gold.json> --live <dir> --out <dir> [--holdout] [--tasks read,data]
+ *     [--compare X,Y[;X2,Y2...]]... [--block-scoring browser-readable]
+ *
+ * --compare picks the paired arms for H1/H2 and the per-task/per-stratum differences: X is the
+ * baseline, Y the arm (default A-main,B-branch). The descriptive C-readability comparisons follow Y and X.
+ *
+ * Several pairs, so one holdout look answers every comparison (one ledger entry, one report):
+ *   --compare "A-main,B-branch;A-main,D-variant;D-variant,B-branch"
+ * or repeat the flag (--compare A-main,B-branch --compare A-main,D-variant ...). Quote the value:
+ * `;` ends a shell command. With several pairs the report has an H1/H2 section per pair, one
+ * difference column group per pair in the per-task and per-stratum tables, and report.json gains
+ * `pairs` (the first pair stays the top-level h1/h2/bVsA). Holm then runs over every pair's H1
+ * plus the descriptive C comparisons (C vs each arm named in a pair). Every pair is validated
+ * (known arms, distinct, no duplicates) before the holdout look is logged. With one pair the
+ * output is unchanged.
+ *
+ * --block-scoring browser-readable adds a SECONDARY scoring of the block task (Phase 9 V1; rule in
+ * score.ts): gold says blocked, the arm says open, and the arm returned real content counts as right.
+ * The primary scoring (strict, the default) is computed and reported exactly as without the flag;
+ * report.json gains `secondary` and report.md labels the primary and appends a secondary section.
  *
  * Live dir: round-<n>.json (ArmResult[]) or round-<n>.jsonl (one ArmResult per line), optional
  * round-<n>.meta.json (free-form; `cutShort: true` or completed < planned marks a cut-short round).
@@ -9,12 +28,16 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openHoldout } from "./seal.js";
-import { scorePage, TASK_KINDS, type PageScore, type TaskScore } from "./score.js";
+import { holdoutNameOf, openHoldout } from "./seal.js";
+import { BLOCK_SCORINGS, scorePage, TASK_KINDS, type BlockScoring, type PageScore, type TaskScore } from "./score.js";
 import { clusterBootstrapDiff, holm, majoritySolved, isFlaky, mcnemarExact, percentile } from "./stats.js";
 import type { ArmName, ArmResult, ExpGold, Stratum, TaskKind } from "./types.js";
 
-const ARMS: readonly ArmName[] = ["A-main", "B-branch", "C-readability"];
+const ARMS: readonly ArmName[] = ["A-main", "B-branch", "C-readability", "D-variant"];
+/** Arms that always get a column in the breakdown tables; others only when they have cells. */
+const BASE_COLUMNS: readonly ArmName[] = ["A-main", "B-branch", "C-readability"];
+export const DEFAULT_COMPARE: readonly [ArmName, ArmName] = ["A-main", "B-branch"];
+export type ArmPair = readonly [ArmName, ArmName];
 const NON_INFERIORITY_MARGIN = 0.005;
 const SHIP_RULE_MARGIN = -0.01;
 
@@ -26,6 +49,11 @@ export interface AnalyzeOptions {
   meta?: Meta;
   /** Task kinds that form units (H1/H2, breakdowns). Default: all. */
   tasks?: readonly TaskKind[];
+  /** [baseline, arm] for H1/H2 and the breakdown differences, or several such pairs (the first is the
+   * headline). Default A-main, B-branch. */
+  compare?: ArmPair | readonly ArmPair[];
+  /** "browser-readable" adds a secondary block scoring next to the (unchanged) strict primary. Default strict only. */
+  blockScoring?: BlockScoring;
 }
 
 export interface CI {
@@ -95,8 +123,25 @@ export interface BreakdownTable {
   /** Units (page-tasks) in the group, any arm. */
   n: number;
   cells: Partial<Record<ArmName, Cell>>;
-  /** B-branch minus A-main with cluster-bootstrap CI over units present for both. */
+  /** The compared arm minus its baseline (default B-branch minus A-main), cluster-bootstrap CI over
+   * units present for both. The name is kept for report.json compatibility. */
   bVsA: { n: number; diff: number; ci: CI };
+}
+
+export interface PairDiff {
+  n: number;
+  diff: number;
+  ci: CI;
+}
+
+/** One compared pair when several are given: its H1/H2 and per-task/per-stratum differences. */
+export interface PairReport {
+  x: ArmName;
+  y: ArmName;
+  h1: H1;
+  h2: H2;
+  perTask: Partial<Record<TaskKind, PairDiff>>;
+  perStratum: Partial<Record<Stratum, PairDiff>>;
 }
 
 export interface Report {
@@ -109,6 +154,8 @@ export interface Report {
   arms: Partial<Record<ArmName, ArmSummary>>;
   h1: H1;
   h2: H2;
+  /** Present only when several pairs were compared; pairs[0] repeats h1/h2. */
+  pairs?: PairReport[];
   comparisons: Comparison[];
   confidentWrongComparisons: Comparison[];
   perTask: Partial<Record<TaskKind, BreakdownTable>>;
@@ -116,7 +163,27 @@ export interface Report {
   /** Secondary data metric: needle in payload or markdown (majority of rounds), over expect-success data tasks. */
   needleReturned: Partial<Record<ArmName, { n: number; returned: number; rate: number }>>;
   notes: string[];
+  /** Present only with blockScoring "browser-readable": the same analysis under that block rule. */
+  secondary?: SecondaryReport;
 }
+
+/** The analysis rerun under a secondary block rule. Everything above it in Report is the primary. */
+export interface SecondaryReport {
+  blockScoring: BlockScoring;
+  rule: string;
+  arms: Partial<Record<ArmName, ArmSummary>>;
+  h1: H1;
+  h2: H2;
+  pairs?: PairReport[];
+  perTask: Partial<Record<TaskKind, BreakdownTable>>;
+  perStratum: Partial<Record<Stratum, BreakdownTable>>;
+  /** Per arm, block units: wrong under the primary and right under this rule (majority of rounds);
+   * units where gold says blocked, the arm says open and the returned text is challenge text. */
+  rescored: Partial<Record<ArmName, { toCorrect: number; challengeText: number }>>;
+}
+
+export const BROWSER_READABLE_RULE =
+  "Block task, browser-readable rule (secondary): when gold says blocked (a plain HTTP client's capture) and the arm says open, the arm counts as right if its returned markdown is real content: no challenge, denied or interstitial text, not a raw data blob, and at least 300 visible characters (bench/exp/block-text.ts, independent of the product's detectors). If the returned text is challenge text or otherwise not real content, it stays wrong and confidently wrong. Every other case is scored as under the primary rule. No product gain is claimed from this scoring.";
 
 interface Unit {
   key: string;
@@ -189,14 +256,22 @@ function cellFor(units: Unit[], arm: ArmName): Cell {
   return { n, solved, rate: rate(solved, n), noSignalUnits };
 }
 
-function breakdown(units: Unit[], o: Required<Pick<AnalyzeOptions, "resamples" | "seed">>): BreakdownTable {
+function pairDiff(units: Unit[], pair: ArmPair, o: Required<Pick<AnalyzeOptions, "resamples" | "seed">>): PairDiff {
+  const c = compare(units, pair[0], pair[1], "success", o);
+  return { n: c.n, diff: c.diff, ci: c.ci };
+}
+
+function breakdown(units: Unit[], pair: ArmPair, o: Required<Pick<AnalyzeOptions, "resamples" | "seed">>): BreakdownTable {
   const cells: Partial<Record<ArmName, Cell>> = {};
   for (const arm of ARMS) {
     const c = cellFor(units, arm);
     if (c.n > 0 || c.noSignalUnits > 0) cells[arm] = c;
   }
-  const c = compare(units, "A-main", "B-branch", "success", o);
-  return { directional: true, n: units.length, cells, bVsA: { n: c.n, diff: c.diff, ci: c.ci } };
+  return { directional: true, n: units.length, cells, bVsA: pairDiff(units, pair, o) };
+}
+
+function isPairList(c: ArmPair | readonly ArmPair[]): c is readonly ArmPair[] {
+  return Array.isArray(c[0]);
 }
 
 function buildCoverage(gold: ExpGold[]): Report["coverage"] {
@@ -218,8 +293,48 @@ function buildCoverage(gold: ExpGold[]): Report["coverage"] {
 }
 
 export function analyze(gold: ExpGold[], results: ArmResult[], opts: AnalyzeOptions = {}): Report {
+  const scoring = opts.blockScoring ?? "strict";
+  const primary = analyzeWith(gold, results, opts, "strict");
+  if (scoring === "strict") return primary.report;
+  const sec = analyzeWith(gold, results, opts, scoring);
+  const rescored: SecondaryReport["rescored"] = {};
+  const primaryUnits = new Map(primary.units.map((u) => [u.key, u]));
+  for (const arm of ARMS) {
+    if (!sec.report.arms[arm]) continue;
+    let toCorrect = 0;
+    let challengeText = 0;
+    for (const u of sec.units) {
+      if (u.kind !== "block" || !u.byArm[arm]) continue;
+      const p = primaryUnits.get(u.key);
+      if (p && majority(p, arm, "success") === false && majority(u, arm, "success") === true) toCorrect++;
+      if (majoritySolved(u.byArm[arm]!.map((t) => t.returnedText === "challenge"))) challengeText++;
+    }
+    rescored[arm] = { toCorrect, challengeText };
+  }
+  const r = sec.report;
+  return {
+    ...primary.report,
+    secondary: {
+      blockScoring: scoring,
+      rule: BROWSER_READABLE_RULE,
+      arms: r.arms,
+      h1: r.h1,
+      h2: r.h2,
+      ...(r.pairs ? { pairs: r.pairs } : {}),
+      perTask: r.perTask,
+      perStratum: r.perStratum,
+      rescored,
+    },
+  };
+}
+
+function analyzeWith(gold: ExpGold[], results: ArmResult[], opts: AnalyzeOptions, blockScoring: BlockScoring): { report: Report; units: Unit[] } {
   const o = { resamples: opts.resamples ?? 10_000, seed: opts.seed ?? 20261213 };
   const kinds: TaskKind[] = [...(opts.tasks ?? TASK_KINDS)];
+  const pairs: readonly ArmPair[] = opts.compare === undefined ? [DEFAULT_COMPARE] : isPairList(opts.compare) ? opts.compare : [opts.compare];
+  if (pairs.length === 0) throw new Error("compare needs at least one pair");
+  const [cx, cy] = pairs[0]!;
+  const multi = pairs.length > 1;
   const meta = opts.meta ?? {};
   const goldById = new Map(gold.map((g) => [g.pageId, g]));
   const notes: string[] = [];
@@ -237,7 +352,7 @@ export function analyze(gold: ExpGold[], results: ArmResult[], opts: AnalyzeOpti
   if (orphan > 0) notes.push(`${orphan} result rows had no gold entry and were ignored.`);
   if (dedup.size < results.length - orphan) notes.push(`${results.length - orphan - dedup.size} duplicate (arm, round, page) rows: last one kept.`);
   const rows = [...dedup.values()];
-  const scored: { row: ArmResult; score: PageScore }[] = rows.map((row) => ({ row, score: scorePage(goldById.get(row.pageId)!, row) }));
+  const scored: { row: ArmResult; score: PageScore }[] = rows.map((row) => ({ row, score: scorePage(goldById.get(row.pageId)!, row, { blockScoring }) }));
 
   // Units: page x task, per arm a list of per-round scores.
   const units = new Map<string, Unit>();
@@ -341,48 +456,70 @@ export function analyze(gold: ExpGold[], results: ArmResult[], opts: AnalyzeOpti
     };
   }
 
-  // Hypotheses.
-  const h1c = compare(unitList, "A-main", "B-branch", "success", o);
-  const h1: H1 = {
-    ...h1c,
-    verdict: h1c.n === 0 ? "no significant difference" : h1c.ci.lo > 0 ? "better" : h1c.ci.hi < 0 ? "worse" : "no significant difference",
-    shipRuleLowerBoundOk: h1c.ci.lo > SHIP_RULE_MARGIN,
-  };
-  const h2c = compare(unitList, "A-main", "B-branch", "confidentWrong", o);
-  const h2: H2 = { ...h2c, marginPts: NON_INFERIORITY_MARGIN * 100, nonInferior: h2c.n > 0 && h2c.ci.hi < NON_INFERIORITY_MARGIN };
+  // Hypotheses, one H1/H2 per pair; the first pair is the headline.
+  const hyps = pairs.map(([x, y]) => {
+    const h1c = compare(unitList, x, y, "success", o);
+    const h1: H1 = {
+      ...h1c,
+      verdict: h1c.n === 0 ? "no significant difference" : h1c.ci.lo > 0 ? "better" : h1c.ci.hi < 0 ? "worse" : "no significant difference",
+      shipRuleLowerBoundOk: h1c.ci.lo > SHIP_RULE_MARGIN,
+    };
+    const h2c = compare(unitList, x, y, "confidentWrong", o);
+    const h2: H2 = { ...h2c, marginPts: NON_INFERIORITY_MARGIN * 100, nonInferior: h2c.n > 0 && h2c.ci.hi < NON_INFERIORITY_MARGIN };
+    return { h1, h2 };
+  });
+  const { h1, h2 } = hyps[0]!;
 
-  const comparisons = [compare(unitList, "C-readability", "B-branch", "success", o), compare(unitList, "C-readability", "A-main", "success", o)];
-  const confidentWrongComparisons = [
-    compare(unitList, "C-readability", "B-branch", "confidentWrong", o),
-    compare(unitList, "C-readability", "A-main", "confidentWrong", o),
-  ];
-  // Holm over the three success comparisons (H1 plus the two descriptive ones).
-  const adj = holm([h1c.mcnemarP, ...comparisons.map((c) => c.mcnemarP)]);
-  h1.mcnemarHolmP = adj[0];
-  comparisons.forEach((c, i) => (c.mcnemarHolmP = adj[i + 1]));
+  // Descriptive comparisons vs C: each arm named in a pair, arm before baseline (one pair: cy, cx).
+  const descArms: ArmName[] = [];
+  for (const [x, y] of pairs) for (const a of [y, x]) if (!descArms.includes(a)) descArms.push(a);
+  const comparisons = descArms.map((a) => compare(unitList, "C-readability", a, "success", o));
+  const confidentWrongComparisons = descArms.map((a) => compare(unitList, "C-readability", a, "confidentWrong", o));
+  // Holm over every pair's H1 plus the descriptive success comparisons (one pair: three tests).
+  const adj = holm([...hyps.map((h) => h.h1.mcnemarP), ...comparisons.map((c) => c.mcnemarP)]);
+  hyps.forEach((h, i) => (h.h1.mcnemarHolmP = adj[i]));
+  comparisons.forEach((c, i) => (c.mcnemarHolmP = adj[hyps.length + i]));
 
   const perTask: Report["perTask"] = {};
+  const taskUnits = new Map<TaskKind, Unit[]>();
   for (const kind of kinds) {
     const ku = unitList.filter((u) => u.kind === kind);
-    if (ku.length > 0) perTask[kind] = breakdown(ku, o);
+    if (ku.length > 0) {
+      taskUnits.set(kind, ku);
+      perTask[kind] = breakdown(ku, [cx, cy], o);
+    }
   }
   const perStratum: Report["perStratum"] = {};
+  const stratumUnits = new Map<Stratum, Unit[]>();
   for (const s of [...new Set(unitList.map((u) => u.stratum))].sort()) {
-    perStratum[s] = breakdown(unitList.filter((u) => u.stratum === s), o);
+    const su = unitList.filter((u) => u.stratum === s);
+    stratumUnits.set(s, su);
+    perStratum[s] = breakdown(su, [cx, cy], o);
   }
+
+  const pairReports: PairReport[] | undefined = multi
+    ? pairs.map((p, i) => {
+        const pt: PairReport["perTask"] = {};
+        for (const [kind, ku] of taskUnits) pt[kind] = i === 0 ? perTask[kind]!.bVsA : pairDiff(ku, p, o);
+        const ps: PairReport["perStratum"] = {};
+        for (const [st, su] of stratumUnits) ps[st] = i === 0 ? perStratum[st]!.bVsA : pairDiff(su, p, o);
+        return { x: p[0], y: p[1], h1: hyps[i]!.h1, h2: hyps[i]!.h2, perTask: pt, perStratum: ps };
+      })
+    : undefined;
 
   const cutShort = Object.entries(meta)
     .filter(([, m]) => m.cutShort === true || (typeof m.planned === "number" && typeof m.completed === "number" && m.completed < m.planned))
     .map(([r]) => Number(r))
     .sort((a, b) => a - b);
 
-  return {
+  const report: Report = {
     settings: { resamples: o.resamples, seed: o.seed, nonInferiorityMarginPts: NON_INFERIORITY_MARGIN * 100, tasks: kinds },
     coverage: buildCoverage(gold),
     rounds: { cutShort, meta },
     arms,
     h1,
     h2,
+    ...(pairReports ? { pairs: pairReports } : {}),
     comparisons,
     confidentWrongComparisons,
     perTask,
@@ -390,6 +527,7 @@ export function analyze(gold: ExpGold[], results: ArmResult[], opts: AnalyzeOpti
     needleReturned: needleReturnedByArm(scored.map((x) => x.score)),
     notes,
   };
+  return { report, units: unitList };
 }
 
 function needleReturnedByArm(scores: PageScore[]): Report["needleReturned"] {
@@ -430,38 +568,72 @@ function cellText(c: Cell | undefined): string {
   return `${pct(c.rate)} (${c.solved}/${c.n})${ns}`;
 }
 
-function breakdownTable(title: string, tables: Record<string, BreakdownTable | undefined>): string[] {
-  const out = [`### ${title} (directional)`, "", "| Group | Units | A-main | B-branch | C-readability | B - A | 95% CI | Paired n |", "| --- | --- | --- | --- | --- | --- | --- | --- |"];
+/** "B - A" for the default pair: first letter of each arm name. */
+const diffLabel = (x: ArmName, y: ArmName): string => `${y[0]} - ${x[0]}`;
+
+interface DiffColumn {
+  x: ArmName;
+  y: ArmName;
+  /** The pair's difference for a group (row name). */
+  get: (group: string, t: BreakdownTable) => PairDiff | undefined;
+}
+
+function breakdownTable(title: string, tables: Record<string, BreakdownTable | undefined>, diffs: DiffColumn[]): string[] {
+  const present = Object.values(tables);
+  const cols = ARMS.filter((a) => BASE_COLUMNS.includes(a) || present.some((t) => t?.cells[a]));
+  const out = [
+    `### ${title} (directional)`,
+    "",
+    `| Group | Units | ${cols.join(" | ")} | ${diffs.map((d) => `${diffLabel(d.x, d.y)} | 95% CI | Paired n`).join(" | ")} |`,
+    `| ${Array(cols.length + 2 + 3 * diffs.length).fill("---").join(" | ")} |`,
+  ];
   for (const [name, t] of Object.entries(tables)) {
     if (!t) continue;
-    out.push(`| ${name} | ${t.n} | ${cellText(t.cells["A-main"])} | ${cellText(t.cells["B-branch"])} | ${cellText(t.cells["C-readability"])} | ${pts(t.bVsA.diff)} | ${ci(t.bVsA.ci)} | ${t.bVsA.n} |`);
+    const dcells = diffs.map((d) => {
+      const v = d.get(name, t);
+      return v ? `${pts(v.diff)} | ${ci(v.ci)} | ${v.n}` : "- | - | -";
+    });
+    out.push(`| ${name} | ${t.n} | ${cols.map((a) => cellText(t.cells[a])).join(" | ")} | ${dcells.join(" | ")} |`);
   }
   return [...out, ""];
+}
+
+function diffColumns(r: Report, part: "perTask" | "perStratum"): DiffColumn[] {
+  if (!r.pairs) return [{ x: r.h1.x, y: r.h1.y, get: (_g, t) => t.bVsA }];
+  return r.pairs.map((p) => ({ x: p.x, y: p.y, get: (g) => (p[part] as Record<string, PairDiff | undefined>)[g] }));
 }
 
 export function renderMarkdown(r: Report): string {
   const L: string[] = ["# Phase 5 experiment report", ""];
   L.push(`Tasks forming units: ${r.settings.tasks.join(", ")}. Bootstrap: ${r.settings.resamples} resamples by host, seed ${r.settings.seed}. A task counts as solved when solved in more than half of the rounds present.`, "");
+  if (r.secondary) {
+    L.push(`**Primary scoring** (block task: strict, the default; the arm's blocked/open call must equal gold). Every section up to "Secondary scoring" uses it. A secondary scoring under the ${r.secondary.blockScoring} block rule follows at the end.`, "");
+  }
 
-  L.push("## H1: B-branch vs A-main (primary: page-task success, majority of rounds)", "");
-  L.push(CMP_HEAD, cmpRow(r.h1), "");
-  L.push(`Verdict: **${r.h1.verdict}** (claim "better" only if the CI excludes 0). Ship-rule lower bound > -1 pt: ${r.h1.shipRuleLowerBoundOk ? "yes" : "no"}.`, "");
+  if (r.pairs) {
+    L.push(`Compared pairs (baseline -> arm), all from this one analysis: ${r.pairs.map((p) => `${p.x} -> ${p.y}`).join("; ")}. Holm p adjusts over every pair's H1 and the descriptive C comparisons.`, "");
+  }
+  for (const { h1, h2 } of r.pairs ?? [{ h1: r.h1, h2: r.h2 }]) {
+    L.push(`## H1: ${h1.y} vs ${h1.x} (primary: page-task success, majority of rounds)`, "");
+    L.push(CMP_HEAD, cmpRow(h1), "");
+    L.push(`Verdict: **${h1.verdict}** (claim "better" only if the CI excludes 0). Ship-rule lower bound > -1 pt: ${h1.shipRuleLowerBoundOk ? "yes" : "no"}.`, "");
 
-  L.push("## H2: confident-wrong rate, B-branch vs A-main", "");
-  L.push(CMP_HEAD, cmpRow(r.h2), "");
-  L.push(`Non-inferiority margin +${r.h2.marginPts} pts on the upper CI bound of B - A: **${r.h2.nonInferior ? "non-inferior" : "not shown"}** (upper bound ${pts(r.h2.ci.hi)}).`, "");
+    L.push(`## H2: confident-wrong rate, ${h2.y} vs ${h2.x}`, "");
+    L.push(CMP_HEAD, cmpRow(h2), "");
+    L.push(`Non-inferiority margin +${h2.marginPts} pts on the upper CI bound of ${diffLabel(h2.x, h2.y)}: **${h2.nonInferior ? "non-inferior" : "not shown"}** (upper bound ${pts(h2.ci.hi)}).`, "");
+  }
 
   L.push("## Descriptive comparisons vs C-readability (success)", "", CMP_HEAD, ...r.comparisons.map(cmpRow), "");
   L.push("Confident-wrong rate:", "", CMP_HEAD, ...r.confidentWrongComparisons.map(cmpRow), "");
 
-  L.push(...breakdownTable("Per task", r.perTask));
+  L.push(...breakdownTable("Per task", r.perTask, diffColumns(r, "perTask")));
   L.push("## Needle returned (secondary data metric, descriptive)", "", "Needle anywhere in the data payload or the markdown, majority of rounds, over data tasks whose gold expects success. Unlike the primary data task, this ignores whether the arm claimed data success.", "", "| Arm | n | Returned | Rate |", "| --- | --- | --- | --- |");
   for (const arm of ARMS) {
     const c = r.needleReturned?.[arm];
     if (c) L.push(`| ${arm} | ${c.n} | ${c.returned} | ${pct(c.rate)} |`);
   }
   L.push("");
-  L.push(...breakdownTable("Per stratum", r.perStratum));
+  L.push(...breakdownTable("Per stratum", r.perStratum, diffColumns(r, "perStratum")));
 
   L.push("## Latency, cost, reliability", "");
   L.push("| Arm | Rows | Latency p50 (ms) | Latency p95 (ms) | Browser-seconds | Browser-s per solved task-round | Error rate | Timeout rate | Flaky units | Confident-wrong units | Confident-wrong per task-round |");
@@ -497,7 +669,35 @@ export function renderMarkdown(r: Report): string {
   }
   L.push("");
   if (r.notes.length) L.push("## Notes", "", ...r.notes.map((n) => `- ${n}`), "");
+  if (r.secondary) L.push(...renderSecondary(r, r.secondary));
   return L.join("\n");
+}
+
+function renderSecondary(r: Report, s: SecondaryReport): string[] {
+  const L: string[] = [`## Secondary scoring: ${s.blockScoring} block rule`, "", s.rule, ""];
+  L.push("Both scorings side by side (units are page-tasks, majority of rounds; n in brackets):", "");
+  L.push("| Arm | Scoring | Overall success | Block task | Confidently wrong | Page success |", "| --- | --- | --- | --- | --- | --- |");
+  for (const arm of ARMS) {
+    const p = r.arms[arm];
+    const q = s.arms[arm];
+    if (!p || !q) continue;
+    for (const [label, a] of [["primary (strict)", p], [`secondary (${s.blockScoring})`, q]] as const) {
+      L.push(`| ${arm} | ${label} | ${cellText(a.success)} | ${cellText(a.perTask.block)} | ${pct(a.confidentWrong.rate)} (${a.confidentWrong.units}/${a.units}) | ${pct(a.pageSuccess.rate)} (${a.pageSuccess.solved}/${a.pageSuccess.pages}) |`);
+    }
+  }
+  L.push("");
+  L.push("| Arm | Block units rescored wrong -> right | Gold blocked, arm open, challenge text returned (stay wrong) |", "| --- | --- | --- |");
+  for (const arm of ARMS) {
+    const c = s.rescored[arm];
+    if (c) L.push(`| ${arm} | ${c.toCorrect} | ${c.challengeText} |`);
+  }
+  L.push("");
+  for (const { h1, h2 } of s.pairs ?? [{ h1: s.h1, h2: s.h2 }]) {
+    L.push(`### Under the secondary scoring: ${h1.y} vs ${h1.x} (descriptive)`, "", "Success (as H1):", "", CMP_HEAD, cmpRow(h1), "", "Confident-wrong rate (as H2):", "", CMP_HEAD, cmpRow(h2), "");
+  }
+  const sr = { ...r, ...s, pairs: s.pairs } as Report;
+  L.push(...breakdownTable("Per task, secondary scoring", s.perTask, diffColumns(sr, "perTask")));
+  return L;
 }
 
 // ---------------------------------------------------------------- I/O + CLI
@@ -544,20 +744,75 @@ export function parseTasks(v: string): TaskKind[] {
   return out as TaskKind[];
 }
 
+export function parseCompare(v: string): [ArmName, ArmName] {
+  const out = v.split(",").map((s) => s.trim()).filter(Boolean);
+  if (out.length !== 2) throw new Error(`--compare takes two arms, baseline first: X,Y (got "${v}")`);
+  for (const a of out) if (!(ARMS as readonly string[]).includes(a)) throw new Error(`unknown arm in --compare: ${a} (expected ${ARMS.join(", ")})`);
+  if (out[0] === out[1]) throw new Error("--compare needs two distinct arms");
+  return out as [ArmName, ArmName];
+}
+
+/** Several pairs: "X,Y;X2,Y2;...". Each pair as parseCompare; no empty or duplicate pairs. */
+export function parseComparePairs(v: string): ArmPair[] {
+  const segs = v.split(";").map((s) => s.trim());
+  const out: ArmPair[] = [];
+  for (const seg of segs) {
+    if (seg === "") throw new Error(`--compare has an empty pair (got "${v}"); pairs are X,Y separated by ';'`);
+    const p = parseCompare(seg);
+    if (out.some((q) => q[0] === p[0] && q[1] === p[1])) throw new Error(`--compare lists the pair ${p.join(",")} twice (duplicate)`);
+    out.push(p);
+  }
+  return out;
+}
+
+/** Every --compare value (the flag may repeat), joined as one ;-separated list. */
+function compareArgs(args: string[]): string | undefined {
+  const vals: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== "--compare") continue;
+    const v = args[i + 1];
+    if (v === undefined || v.startsWith("--")) throw new Error("--compare needs a value: X,Y[;X2,Y2...]");
+    vals.push(v);
+  }
+  return vals.length ? vals.join(";") : undefined;
+}
+
+export function parseBlockScoring(v: string | undefined): BlockScoring {
+  if (v === undefined) return "strict";
+  if (!(BLOCK_SCORINGS as readonly string[]).includes(v)) throw new Error(`--block-scoring must be one of ${BLOCK_SCORINGS.join(", ")} (got "${v}")`);
+  return v as BlockScoring;
+}
+
 export function runCli(args: string[], opts: CliOptions = {}): Report {
   const goldPath = argValue(args, "--gold");
   const liveDir = argValue(args, "--live");
   const outDir = argValue(args, "--out");
-  if (!goldPath || !liveDir || !outDir) throw new Error("usage: analyze.ts --gold <gold.json> --live <dir> --out <dir> [--holdout]");
+  if (!goldPath || !liveDir || !outDir) throw new Error("usage: analyze.ts --gold <gold.json> --live <dir> --out <dir> [--holdout] [--tasks ...] [--compare X,Y[;X2,Y2...]]... [--block-scoring browser-readable]");
   const holdout = args.includes("--holdout");
+  // Validated before any holdout look is logged.
+  const blockScoring = parseBlockScoring(argValue(args, "--block-scoring"));
+  const compareArg = compareArgs(args);
+  const pairs = compareArg !== undefined ? parseComparePairs(compareArg) : undefined;
+  const compare = pairs === undefined ? undefined : pairs.length === 1 ? pairs[0]! : pairs;
+  const pairsNote = pairs && pairs.length > 1 ? ` --compare ${pairs.map((p) => p.join(",")).join(";")}` : "";
   const allGold = loadGold(resolve(goldPath));
   const hasHoldout = allGold.some((g) => g.split === "holdout");
   if (hasHoldout && !holdout) throw new Error("Gold contains holdout pages: pass --holdout (requires HYPERCRAWL_EXP_HOLDOUT=1; the look is logged).");
-  if (holdout) openHoldout(`analyze ${liveDir}`, { env: opts.env, ledgerPath: opts.ledgerPath, gitSha: opts.gitSha });
+  if (holdout) openHoldout(`analyze ${liveDir}${pairsNote}`, {
+      env: opts.env,
+      ledgerPath: opts.ledgerPath,
+      gitSha: opts.gitSha,
+      holdout: holdoutNameOf(resolve(goldPath)) ?? undefined,
+    });
   const gold = holdout ? allGold.filter((g) => g.split === "holdout") : allGold;
   const { results, meta } = loadLive(resolve(liveDir));
   const tasksArg = argValue(args, "--tasks");
-  const report = analyze(gold, results, { meta, tasks: tasksArg ? parseTasks(tasksArg) : undefined });
+  const report = analyze(gold, results, {
+    meta,
+    ...(blockScoring !== "strict" ? { blockScoring } : {}),
+    tasks: tasksArg ? parseTasks(tasksArg) : undefined,
+    ...(compare ? { compare } : {}),
+  });
   mkdirSync(resolve(outDir), { recursive: true });
   writeFileSync(join(resolve(outDir), "report.json"), JSON.stringify(report, null, 2) + "\n");
   writeFileSync(join(resolve(outDir), "report.md"), renderMarkdown(report));
@@ -567,7 +822,10 @@ export function runCli(args: string[], opts: CliOptions = {}): Report {
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
     const r = runCli(process.argv.slice(2));
-    console.log(`H1 ${r.h1.verdict}: diff ${pts(r.h1.diff)} ${ci(r.h1.ci)}; H2 ${r.h2.nonInferior ? "non-inferior" : "not shown"}`);
+    for (const { h1, h2 } of r.pairs ?? [{ h1: r.h1, h2: r.h2 }]) {
+      const label = r.pairs ? `${h1.y} vs ${h1.x}: ` : "";
+      console.log(`${label}H1 ${h1.verdict}: diff ${pts(h1.diff)} ${ci(h1.ci)}; H2 ${h2.nonInferior ? "non-inferior" : "not shown"}`);
+    }
   } catch (e) {
     console.error((e as Error).message);
     process.exit(1);

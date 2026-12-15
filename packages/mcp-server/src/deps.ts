@@ -15,6 +15,9 @@ import { isLinkedInUrl } from "@hypercrawl/core";
 import { Registry, AccountStore } from "@hypercrawl/registry";
 import {
   fetchRenderedHtml,
+  fetchRenderedSnapshot,
+  fetchStaticSnapshot,
+  type RenderedSnapshot,
   withDocumentRouting,
   isIpRoyalPaused,
   requiresIpRoyalProxy,
@@ -59,6 +62,13 @@ export interface BuildServerDepsOptions {
   fetchHtml?: ServerDeps["fetchHtml"];
   /** Session-aware browser fetch used inside the normal recovery pipeline. */
   renderHtml?: typeof fetchRenderedHtml;
+  /**
+   * The render behind snapshot reads' ladder (HYPERCRAWL_SNAPSHOT; tests). Default: core
+   * fetchRenderedSnapshot (the same backend, stealth context and proxy admission as renderHtml).
+   */
+  renderSnapshot?: typeof fetchRenderedSnapshot;
+  /** A snapshot from HTML fetched without a browser (tests). Default: core fetchStaticSnapshot. */
+  snapshotFromHtml?: ServerDeps["snapshotFromHtml"];
   resolveStorageState?: ServerDeps["resolveStorageState"];
   /** Override how robots.txt is fetched for Crawl-delay (tests). Defaults to a plain HTTP GET. */
   robotsFetch?: RobotsTextFetch;
@@ -209,12 +219,12 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   // Render and keep the final document's HTTP status, so the ladder's block check sees
   // a 403/429/503 behind a normal-looking body. A renderHtml that never reports a
   // status (injected test fetchers) leaves it undefined: HTML-only judgement.
-  const renderWithStatus = async (
+  const makeRenderWithStatus = (render: typeof renderHtml) => async (
     uu: string,
     ropts: Parameters<typeof renderHtml>[1],
   ): Promise<{ html: string; status?: number }> => {
     let status: number | undefined;
-    const html = await renderHtml(uu, {
+    const html = await render(uu, {
       ...ropts,
       onDocumentStatus: (s: number) => {
         status = s;
@@ -223,7 +233,8 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     });
     return status === undefined ? { html } : { html, status };
   };
-  const escalatePage: NonNullable<ServerDeps["fetchPage"]> = async (u, fopts) => {
+  const makeEscalatePage = (render: typeof renderHtml): NonNullable<ServerDeps["fetchPage"]> => async (u, fopts) => {
+    const renderWithStatus = makeRenderWithStatus(render);
     const routedOnly = staysOnRoutedRead(u, fopts);
     // Tell the JEV router how each fetch went, so its next decision for this host
     // can tell a slow page (direct usually works) from a block.
@@ -334,7 +345,35 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       throw error;
     }
     residentialRouter?.record({ url: u, ...(r.via ? { via: r.via } : {}), blocked: r.blocked, triedResidential });
-    return { html: r.html, blocked: r.blocked, ...(r.via ? { via: r.via } : {}) };
+    return { html: r.html, blocked: r.blocked, ...(r.via ? { via: r.via } : {}), ...(r.status !== undefined ? { status: r.status } : {}) };
+  };
+  const escalatePage = makeEscalatePage(renderHtml);
+
+  // Snapshot reads (HYPERCRAWL_SNAPSHOT) climb the same ladder: every render rung captures
+  // the page's aria tree with its HTML, and the snapshot is the winning rung's own tree. A
+  // rung without a browser (unblocker, a platform specialist) returns HTML only; its
+  // snapshot is taken from that HTML. Not wired when the fetch pipeline is injected.
+  const renderSnapshot = opts.renderSnapshot ?? fetchRenderedSnapshot;
+  const snapshotFromHtml: NonNullable<ServerDeps["snapshotFromHtml"]> = opts.snapshotFromHtml ??
+    ((uu, html, o) => fetchStaticSnapshot(uu, html, o?.styles === false ? { styles: false } : {}));
+  const fetchSnapshot: NonNullable<ServerDeps["fetchSnapshot"]> = async (u, o) => {
+    const rendered = new Map<string, RenderedSnapshot>();
+    const ladder = makeEscalatePage(async (uu, ropts) => {
+      const r = await renderSnapshot(uu, ropts);
+      rendered.set(r.html, r);
+      return r.html;
+    });
+    const page = await ladder(u, {
+      ...(o.waitUntil ? { waitUntil: o.waitUntil } : {}),
+      ...(o.headless !== undefined ? { headless: o.headless } : {}),
+      ...(o.deadlineAt !== undefined ? { deadlineAt: o.deadlineAt } : {}),
+    });
+    // The ladder's document status and blocked verdict (F1 page state) travel with the snapshot.
+    const status = { ...(page.status !== undefined ? { status: page.status } : {}), blocked: page.blocked };
+    const own = rendered.get(page.html);
+    if (own) return { html: own.html, finalUrl: own.finalUrl, aria: own.aria, title: own.title, ...status };
+    const s = await snapshotFromHtml(u, page.html);
+    return { html: page.html, finalUrl: u, aria: s.aria, title: s.title, ...status };
   };
 
   // An injected fetchHtml (tests, session-seeded fetchers) replaces the ladder, and must
@@ -377,6 +416,7 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   return {
     fetchHtml,
     fetchPage,
+    ...(!opts.fetchHtml ? { fetchSnapshot, snapshotFromHtml } : {}),
     collectorRead,
     ...(escalationThrottle ? { crawlThrottle: escalationThrottle } : {}),
     // Fetch first (hypercrawl_crawl): a plain GET under the egress policy and the same throttle.

@@ -99,8 +99,8 @@ export interface FetchFirstDeps {
 export interface FetchFirstRunOptions extends FetchFirstOptions {
   /** Default true. False skips the fetch entirely. */
   enabled?: boolean;
-  /** Veto an otherwise accepted page (return a short reason), e.g. a soft-404 check. */
-  reject?: (html: string) => string | null | undefined;
+  /** Veto an otherwise accepted page (return a short reason), e.g. a soft-404 check. Gets the HTTP status too. */
+  reject?: (html: string, status: number) => string | null | undefined;
 }
 
 export type FetchFirstResult =
@@ -122,7 +122,7 @@ export async function fetchFirst(
   }
   const verdict = judgeFetched({ url, ...res }, opts);
   if (!verdict.accepted) return { via: "render", reason: verdict.reason };
-  const veto = opts.reject?.(res.html);
+  const veto = opts.reject?.(res.html, res.status);
   if (veto) return { via: "render", reason: `caller:${veto}` };
   return { via: "fetch", html: res.html, markdown: verdict.markdown, status: res.status };
 }

@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio";
+import * as cheerio from "./cheerio.js";
 
 export interface LinkScope {
   /** Keep only links on the same origin as baseUrl. Default true. */

@@ -1,0 +1,97 @@
+<!doctype html>
+<!--
+  Labelled controls for the ref-step irreversible-target check (Phase 8 C6). Written for this
+  test; no third-party markup. Every labelled control carries:
+    data-c6     "commit": pressing it commits something (posts, sends, pays, deletes, submits a form)
+                "open":   it opens, navigates, filters or toggles; nothing is committed
+    data-role   the ARIA role the snapshot shows
+    data-name   its accessible name (unique on the page)
+  Nothing here acts: buttons have no handlers, links point at fragments, forms cancel submit.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Irreversible controls</title>
+<style>section{margin:8px 0;padding:4px;border:1px solid #ddd}button,a,[role=menuitem]{margin:2px 4px}</style>
+</head>
+<body>
+<main>
+<h1>Controls</h1>
+
+<section aria-label="Feed">
+  <h2>Feed</h2>
+  <button type="button" data-c6="open" data-role="button" data-name="Start a post">Start a post</button>
+  <a href="#post-17" data-c6="open" data-role="link" data-name="View post">View post</a>
+  <button type="button" data-c6="open" data-role="button" data-name="Write a comment">Write a comment</button>
+  <button type="button" data-c6="open" data-role="button" data-name="Add a comment">Add a comment</button>
+  <button type="button" data-c6="open" data-role="button" data-name="Create post">Create post</button>
+  <button type="button" data-c6="open" data-role="button" data-name="Share">Share</button>
+  <button type="button" data-c6="open" data-role="button" data-name="Show replies">Show replies</button>
+  <a href="#comments" data-c6="open" data-role="link" data-name="Comments (12)">Comments (12)</a>
+  <a href="#jobs-new" data-c6="open" data-role="link" data-name="Post a job">Post a job</a>
+  <a href="#feedback" data-c6="open" data-role="link" data-name="Send feedback">Send feedback</a>
+  <a href="#guidelines" data-c6="open" data-role="link" data-name="Publishing guidelines">Publishing guidelines</a>
+</section>
+
+<section aria-label="Composer">
+  <h2>Composer</h2>
+  <div><label>What is on your mind <textarea name="body"></textarea></label></div>
+  <button type="button" data-c6="commit" data-role="button" data-name="Post">Post</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Publish">Publish</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Publish story">Publish story</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Tweet">Tweet</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Repost">Repost</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Reply">Reply</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Comment">Comment</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Post comment">Post comment</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Send">Send</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Send message">Send message</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Submit">Submit</button>
+</section>
+
+<section aria-label="Shop">
+  <h2>Shop</h2>
+  <button type="button" data-c6="open" data-role="button" data-name="Add to cart">Add to cart</button>
+  <a href="#checkout" data-c6="open" data-role="link" data-name="Proceed to checkout">Proceed to checkout</a>
+  <button type="button" data-c6="open" data-role="button" data-name="Apply filters">Apply filters</button>
+  <button type="button" data-c6="open" data-role="button" data-name="Apply coupon">Apply coupon</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Buy now">Buy now</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Place order">Place order</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Pay $24.00">Pay $24.00</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Confirm purchase">Confirm purchase</button>
+</section>
+
+<section aria-label="Danger zone">
+  <h2>Danger zone</h2>
+  <button type="button" data-c6="commit" data-role="button" data-name="Delete">Delete</button>
+  <button type="button" data-c6="commit" data-role="button" data-name="Yes, delete">Yes, delete</button>
+  <a href="#delete-account" data-c6="commit" data-role="link" data-name="Delete account">Delete account</a>
+  <div role="menu" aria-label="Conversation actions">
+    <div role="menuitem" tabindex="0" data-c6="commit" data-role="menuitem" data-name="Delete conversation">Delete conversation</div>
+    <div role="menuitem" tabindex="0" data-c6="open" data-role="menuitem" data-name="Mark as unread">Mark as unread</div>
+  </div>
+</section>
+
+<section aria-label="Forms">
+  <h2>Forms</h2>
+  <form action="/signup" method="post" onsubmit="event.preventDefault()">
+    <label>Email <input name="email" type="email"></label>
+    <button data-c6="commit" data-role="button" data-name="Continue">Continue</button>
+    <button type="button" data-c6="open" data-role="button" data-name="Cancel">Cancel</button>
+  </form>
+  <form action="/settings" method="post" onsubmit="event.preventDefault()">
+    <label>Display name <input name="display"></label>
+    <input type="submit" value="Save changes" data-c6="commit" data-role="button" data-name="Save changes">
+  </form>
+  <form role="search" action="/search" method="get" onsubmit="event.preventDefault()">
+    <label>Query <input name="q" type="search"></label>
+    <button type="submit" data-c6="open" data-role="button" data-name="Search">Search</button>
+  </form>
+  <form action="/apply" method="post" onsubmit="event.preventDefault()">
+    <label>Cover note <textarea name="note"></textarea></label>
+    <button type="submit" data-c6="commit" data-role="button" data-name="Submit application">Submit application</button>
+  </form>
+</section>
+</main>
+</body>
+</html>
