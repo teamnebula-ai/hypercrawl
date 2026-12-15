@@ -106,6 +106,30 @@ describe("classifyPage: bot-block agrees with looksBlocked", () => {
 });
 
 describe("classifyPage: app-shell", () => {
+  // React streams a Suspense boundary as a hidden segment plus an inline script that moves it into place.
+  const streamed = (segment: string) => `<!doctype html><html><head><title>Lab</title></head><body>
+<div hidden=""></div><!--$?--><template id="B:0"></template><div class="spinner">Loading...</div><!--/$-->${BUNDLES}
+<div hidden id="S:0">${segment}</div><script>$RC("B:0","S:0")</script></body></html>`;
+
+  it("server-rendered text in a streamed React segment is content, not an app shell", () => {
+    expect(classifyPage(streamed(`<main><h1>About the lab</h1>${longProse}</main>`), 200).class).toBe("content");
+  });
+
+  it("a streamed segment that holds only a placeholder is still an app shell", () => {
+    expect(classifyPage(streamed("<p>Loading...</p>"), 200).class).toBe("app-shell");
+  });
+
+  it("text in an ordinary hidden element does not make a shell into content", () => {
+    const menu = `<body><div id="root"></div><div hidden id="menu">${longProse}</div>${BUNDLES}</body>`;
+    expect(classifyPage(menu, 200).class).toBe("app-shell");
+  });
+
+  it("a short paragraph notice with one script is content", () => {
+    const notice = `<!doctype html><html><head><title>Notice</title></head><body><p>This domain is reserved for
+use in documentation and is not available for registration or transfer.</p><script src="/s.js"></script></body></html>`;
+    expect(classifyPage(notice, 200).class).toBe("content");
+  });
+
   it("an empty React mount root with bundles is an app shell", () => {
     const r = classifyPage(reactShell, 200);
     expect(r.class).toBe("app-shell");
