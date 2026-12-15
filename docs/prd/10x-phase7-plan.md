@@ -448,4 +448,4 @@ Fresh round on 294 holdout pages, 21:35–21:54 PST, all three arms in the same 
 **Blocked, with exactly what unblocks it:**
 - **LLM head-to-head and LLM repeat-visit paths:** `ANTHROPIC_API_KEY` in the environment.
 - **Competitor comparison:** the competitors' API keys.
-- **Live action scripts, real-site pacing and ban effects, the 14-day soak:** `/Users/ajgreen/Stash/hypercrawl-exp/test-accounts.md` listing test accounts and an owned subreddit.
+- **Live action scripts, real-site pacing and ban effects, the 14-day soak:** `<experiment data dir>/test-accounts.md` listing test accounts and an owned subreddit.
