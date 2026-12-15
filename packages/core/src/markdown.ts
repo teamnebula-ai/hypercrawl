@@ -1,5 +1,6 @@
-import * as cheerio from "cheerio";
-import TurndownService from "turndown";
+import * as cheerio from "./cheerio.js";
+import { createRequire } from "node:module";
+import type TurndownService from "turndown";
 import { documentFromHtml } from "./documents/html.js";
 
 // Structural noise that never carries primary content — stripped wherever it appears.
@@ -67,11 +68,10 @@ function convertHtmlToMarkdown(html: string): string {
   $("form").each((_, el) => {
     $(el).replaceWith($(el).contents());
   });
-  const main = collectTopLevel($, "main");
   const body =
-    (main !== null ? main + outsideMainProse($) : null) ??
+    mainWithNeighbours($) ??
     collectTopLevel($, '[role="main"]') ??
-    collectTopLevel($, "article") ?? $("body").html() ?? $.root().html() ?? "";
+    articlesWithShare($) ?? $("body").html() ?? $.root().html() ?? "";
   return makeTurndown().turndown(body).trim();
 }
 
@@ -80,8 +80,17 @@ function convertHtmlToMarkdown(html: string): string {
  * and models, never re-rendered, and `snake\_case`, `5\. Title`, `x\*\*2` break both reading and
  * exact matching), and data tables become pipe tables instead of a run of cell text.
  */
+// turndown (with the domino DOM, ~50 modules) is required on the first conversion, not at
+// import. The literal require() keeps a bundled (CommonJS) build bundling it; the ESM
+// sources resolve it from this file.
+let Turndown: typeof TurndownService | undefined;
+function turndownClass(): typeof TurndownService {
+  Turndown ??= (typeof require === "function" ? require("turndown") : createRequire(import.meta.url)("turndown")) as typeof TurndownService;
+  return Turndown;
+}
+
 function makeTurndown(): TurndownService {
-  const td = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
+  const td = new (turndownClass())({ headingStyle: "atx", codeBlockStyle: "fenced" });
   td.escape = (s: string) => s;
   td.addRule("dataTable", {
     filter: (node) => node.nodeName === "TABLE" && isDataTable(node as unknown as DomEl),
@@ -207,11 +216,12 @@ const OUTSIDE_MAIN_CHROME = /\b(cart|drawer|modal|popup|newsletter|subscribe|rec
  * one paragraph of OUTSIDE_MAIN_MIN_PARAGRAPH, and no cart/drawer/newsletter/recommendation/comments hint in
  * their own or a wrapper's id or class, in document order. Promo strips and link lists hold no such prose and stay out.
  */
-function outsideMainProse($: cheerio.CheerioAPI): string {
+function outsideMainProse($: cheerio.CheerioAPI, covered: El[] = []): string {
   const mains = $("main").toArray();
   const cands = $("section, article")
     .toArray()
-    .filter((el) => !mains.some((m) => cheerio.contains(m, el) || cheerio.contains(el, m)));
+    .filter((el) => !mains.some((m) => cheerio.contains(m, el) || cheerio.contains(el, m)))
+    .filter((el) => !covered.some((c) => c === el || cheerio.contains(c, el)));
   const top = cands.filter((el) => !cands.some((o) => o !== el && cheerio.contains(o, el)));
   const kept = top.filter((el) => {
     const hint = [el, ...$(el).parents().toArray()]
@@ -226,12 +236,92 @@ function outsideMainProse($: cheerio.CheerioAPI): string {
 }
 
 function collectTopLevel($: cheerio.CheerioAPI, selector: string): string | null {
-  const els = $(selector).toArray();
-  if (els.length === 0) return null;
-  const top = els.filter((el) => !els.some((other) => other !== el && cheerio.contains(other, el)));
-  const withText = top.filter(
-    (el) => $(el).text().replace(/\s+/g, " ").trim().length >= 40,
-  );
+  const withText = topLevelWithText($, selector);
   if (withText.length === 0) return null;
   return withText.map((el) => $.html(el)).join("\n");
+}
+
+type El = Parameters<typeof cheerio.contains>[1];
+
+const textLen = ($: cheerio.CheerioAPI, el: El): number => $(el).text().replace(/\s+/g, " ").trim().length;
+
+function topLevelWithText($: cheerio.CheerioAPI, selector: string): El[] {
+  const els = $(selector).toArray();
+  const top = els.filter((el) => !els.some((other) => other !== el && cheerio.contains(other, el)));
+  return top.filter((el) => textLen($, el) >= 40);
+}
+
+/**
+ * Share of the page's visible text (body after noise and chrome removal) that the page's
+ * <article> elements must hold together to stand for the page. Below it the <article> is a
+ * banner or promo tile, not the content, and the page falls back to the body.
+ * Dev evidence (178 corpus snapshots + 22 rendered challenge/SPA pages, phase 8 F4): every page
+ * that picks <article> today holds >= 0.37 of the page in it, except the one failing page at
+ * 0.016-0.023; 0.10 sits in that gap with a ~4x margin on both sides.
+ */
+const ARTICLE_MIN_SHARE = 0.1;
+
+function articlesWithShare($: cheerio.CheerioAPI): string | null {
+  const arts = topLevelWithText($, "article");
+  if (arts.length === 0) return null;
+  const page = $("body").length ? textLen($, $("body")[0]!) : 0;
+  const held = arts.reduce((n, el) => n + textLen($, el), 0);
+  if (page > 0 && held / page < ARTICLE_MIN_SHARE) return null;
+  return arts.map((el) => $.html(el)).join("\n");
+}
+
+/** Minimum text of a block beside <main> to count as content. */
+const NEIGHBOUR_MIN_TEXT = 20;
+/** Above this share of link text, a block beside <main> is a menu or link list, not content. */
+const NEIGHBOUR_MAX_LINK_SHARE = 0.5;
+/** id/class words of blocks beside <main> that are page chrome or overlays even when they hold a heading. */
+// Bounded by non-letters, so `ip_modal_frame`, `cart-drawer` and `HeaderGroup2` match as well.
+const NEIGHBOUR_CHROME =
+  /(?<![a-z])(header|footer|nav|navigation|menus?|breadcrumbs?|sidebar|skip|modal|drawer|dialog|overlay|popover|popup|toast|announcement|cart|newsletter|cookies?|consent)(?![a-z])/i;
+/** Overlays and hidden UI: dialogs, hidden or aria-hidden blocks, not-yet-rendered (v-cloak) blocks, hidden styles. */
+const NEIGHBOUR_HIDDEN = '[hidden], [aria-hidden="true"], [aria-modal], [role="dialog"], [role="alertdialog"], dialog, template, [v-cloak]';
+const HIDDEN_STYLE = /(display\s*:\s*none|visibility\s*:\s*hidden)/i;
+
+/**
+ * A block that sits directly beside a <main> (same parent) and carries a heading: a hero title just
+ * before <main>, a heading block just after it. Left out: sectioning elements (judged by
+ * outsideMainProse), page footers, custom elements (drawers, carts, dialogs as web components),
+ * hidden UI and overlays, link-dense menus, and the chrome words of OUTSIDE_MAIN_CHROME / NEIGHBOUR_CHROME.
+ */
+function isMainNeighbour($: cheerio.CheerioAPI, el: El): boolean {
+  const $el = $(el);
+  if ($el.is("main, section, article, footer") || $el.find("main, section, article").length > 0) return false;
+  if ("name" in el && typeof el.name === "string" && el.name.includes("-")) return false;
+  if ($el.is(NEIGHBOUR_HIDDEN) || HIDDEN_STYLE.test($el.attr("style") ?? "")) return false;
+  const headings = $el.find("h1, h2, h3, h4, h5, h6").addBack("h1, h2, h3, h4, h5, h6");
+  if (headings.length === 0) return false;
+  const total = textLen($, el);
+  if (total < NEIGHBOUR_MIN_TEXT) return false;
+  const links = $el.find("a").toArray().reduce((n, a) => n + textLen($, a), 0) + ($el.is("a") ? total : 0);
+  if (links / total > NEIGHBOUR_MAX_LINK_SHARE) return false;
+  const hint = `${$el.attr("id") ?? ""} ${$el.attr("class") ?? ""}`;
+  return !OUTSIDE_MAIN_CHROME.test(hint) && !NEIGHBOUR_CHROME.test(hint);
+}
+
+/** Every top-level <main> with its content neighbours, then prose sections elsewhere, in document order. */
+function mainWithNeighbours($: cheerio.CheerioAPI): string | null {
+  const mains = topLevelWithText($, "main");
+  if (mains.length === 0) return null;
+  const parts: string[] = [];
+  const covered: El[] = [];
+  // A main's neighbours stop at the next (or previous) top-level main: with sibling mains,
+  // the blocks between two mains belong to the first, and the ones after the last to it.
+  const holdsMain = (el: El) => mains.some((m) => m === el || cheerio.contains(el, m));
+  const upToMain = (els: El[]) => {
+    const i = els.findIndex(holdsMain);
+    return i < 0 ? els : els.slice(0, i);
+  };
+  for (const m of mains) {
+    const isNew = (el: El) => !covered.includes(el) && isMainNeighbour($, el);
+    const before = upToMain($(m).prevAll().toArray()).reverse().filter(isNew);
+    const after = upToMain($(m).nextAll().toArray()).filter(isNew);
+    covered.push(...before, ...after);
+    parts.push(...before.map((el) => $.html(el)), $.html(m), ...after.map((el) => $.html(el)));
+  }
+  return parts.join("\n") + outsideMainProse($, covered);
 }

@@ -14,7 +14,7 @@
 
 import { authorizeNebosOwner } from "./nebos-credentials.js";
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, lte, sql } from "@hypercrawl/db/orm";
 import { getDb, apiKeys, tenants, users, API_KEY_SCOPES, type ApiKeyScope, type Db } from "@hypercrawl/db";
 import { inTenant } from "./tenant-db.js";
 

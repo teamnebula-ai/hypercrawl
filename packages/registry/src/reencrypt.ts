@@ -11,7 +11,7 @@
  * Safe to re-run; a row that does not decrypt is counted and left untouched.
  */
 
-import { and, eq } from "drizzle-orm";
+import { and, eq } from "@hypercrawl/db/orm";
 import { platformAccounts, sessions, webhooks, type Db } from "@hypercrawl/db";
 import {
   encrypt, isCurrentBlob, isCurrentText, loadKeyring, open, openText, parseKey, seal, sealText,

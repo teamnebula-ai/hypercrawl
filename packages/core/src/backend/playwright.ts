@@ -10,7 +10,8 @@ import { assertNoLinkedInStorageState } from "../linkedin-session.js";
  * path stays byte-for-byte identical.
  */
 
-import { chromium, type Browser } from "playwright";
+import type { Browser } from "playwright";
+import { loadPlaywright, requirePlaywright, type Playwright } from "../playwright-load.js";
 import {
   serverBrowserArgs,
   DEFAULT_USER_AGENT,
@@ -39,7 +40,7 @@ import { stealthEnabled } from "../stealth.js";
 import { chromiumChannel, headlessMode, launchWithChannelFallback, withStealthLaunchArgs } from "../stealth-launch.js";
 
 /** The full Chromium binary Playwright would run for channel "chromium", if resolvable. */
-function fullChromiumPath(): string | null {
+function fullChromiumPath(chromium: Playwright["chromium"]): string | null {
   try {
     return chromium.executablePath() || null;
   } catch {
@@ -79,12 +80,12 @@ export function poolKey(headless: boolean, args: string[], purpose: LaunchPurpos
   return headlessMode(env) === "auto" ? JSON.stringify({ headless, args, purpose }) : JSON.stringify({ headless, args });
 }
 
-function poolFor(headless: boolean, args: string[], purpose: LaunchPurpose): BrowserPool<Browser> {
+function poolFor(chromium: Playwright["chromium"], headless: boolean, args: string[], purpose: LaunchPurpose): BrowserPool<Browser> {
   const key = poolKey(headless, args, purpose);
   let pool = pools.get(key);
   if (!pool) {
     // Full Chromium (new headless) or the headless shell, by HYPERCRAWL_HEADLESS_MODE and purpose.
-    const channel = chromiumChannel(headless, { fullChromiumPath: fullChromiumPath(), purpose });
+    const channel = chromiumChannel(headless, { fullChromiumPath: fullChromiumPath(chromium), purpose });
     pool = new BrowserPool<Browser>(
       () => launchWithChannelFallback((o) => chromium.launch(o), { headless, args, ...(channel ? { channel } : {}) }),
       {
@@ -117,7 +118,7 @@ export class PlaywrightBackend implements BrowserBackend {
     const args = withStealthLaunchArgs(serverBrowserArgs(process.env, spec.launchArgs ?? []), stealthEnabled(spec.stealth), spec.userAgent ?? DEFAULT_USER_AGENT);
     // Wait for a slot rather than launching unconditionally: over the cap, queueing is
     // slower, and launching is an outage.
-    const lease = await poolFor(headless, args, openPurpose(spec, false)).acquire();
+    const lease = await poolFor((await loadPlaywright()).chromium, headless, args, openPurpose(spec, false)).acquire();
     const browser = lease.browser;
     try {
       // buildContextOptions presents the shared realistic fingerprint (UA, locale,
@@ -181,7 +182,7 @@ export class PlaywrightBackend implements BrowserBackend {
     assertNoLinkedInStorageState(spec.storageState);
     const headless = spec.headless ?? true;
     const args = withStealthLaunchArgs(serverBrowserArgs(process.env, spec.launchArgs ?? []), stealthEnabled(spec.stealth), spec.userAgent ?? DEFAULT_USER_AGENT);
-    const lease = await poolFor(headless, args, openPurpose(spec, true)).acquire();
+    const lease = await poolFor((await loadPlaywright()).chromium, headless, args, openPurpose(spec, true)).acquire();
     const browser = lease.browser;
     try {
       const bid = specIdentity(spec);
@@ -224,7 +225,7 @@ export class PlaywrightBackend implements BrowserBackend {
   /** Playwright's bundled Chromium path, or null when it can't be resolved. */
   executablePath(): string | null {
     try {
-      const p = chromium.executablePath();
+      const p = requirePlaywright().chromium.executablePath();
       return p || null;
     } catch {
       return null;

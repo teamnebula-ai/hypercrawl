@@ -8,7 +8,7 @@
  * injected (tenant-db.ts); queries also filter tenant_id explicitly.
  */
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "@hypercrawl/db/orm";
 import { crawlSnapshots, type Db } from "@hypercrawl/db";
 import { inTenant } from "./tenant-db.js";
 

@@ -34,5 +34,19 @@
     "gitSha": "ca8f684d59a68df637d156001b79a5984f5b1dfd",
     "purpose": "analyze $EXP/holdout/live-p7",
     "user": "exp"
+  },
+  {
+    "at": "2026-12-14T23:03:11.901Z",
+    "gitSha": "d8442dd5344fe14fff4427a27e971d06dc73033d",
+    "purpose": "analyze $EXP/holdout2/live-p8 --compare A-main,B-branch;A-main,D-variant;D-variant,B-branch",
+    "user": "exp",
+    "holdout": "holdout2"
+  },
+  {
+    "at": "2026-12-15T07:22:06.157Z",
+    "gitSha": "6080978e0a9166f06b9fd3eaf05f75126df12a2f",
+    "purpose": "analyze $EXP/holdout3/live-p9 --compare A-main,B-branch;D-variant,B-branch",
+    "user": "exp",
+    "holdout": "holdout3"
   }
 ]

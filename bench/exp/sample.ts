@@ -2,7 +2,8 @@
  * Phase 5 holdout URL sampler (docs/prd/10x-phase5-experiment.md §4, §12).
  *
  *   npx tsx bench/exp/sample.ts --ranked <csv> --out <dir> --seed 42 \
- *       [--exclude-manifest bench/corpus/manifest.json] [--max-sites 2500] [--max-minutes 75] \
+ *       [--exclude <gold.json,manifest.json,sampled.json,...>] [--exclude-manifest bench/corpus/manifest.json] \
+ *       [--max-sites 2500] [--max-minutes 75] \
  *       [--concurrency 16] [--delay-ms 1000]
  *
  * Draws random sites from a Tranco-style `rank,domain` list (stratified by rank bucket, seeded),
@@ -677,27 +678,55 @@ function parseArgs(argv: string[]) {
   return a;
 }
 
-export function manifestHosts(manifestJson: string): Set<string> {
-  const m = JSON.parse(manifestJson) as { entries?: { url?: string }[] };
+/**
+ * Hosts named in a JSON file: a capture manifest ({ entries: [{ url, finalUrl }] }) or an array of
+ * records with `url` and/or `host` (gold.json, sampled.json).
+ */
+export function manifestHosts(json: string): Set<string> {
+  const parsed = JSON.parse(json) as unknown;
+  const records: unknown[] = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === "object" && Array.isArray((parsed as { entries?: unknown }).entries)
+      ? (parsed as { entries: unknown[] }).entries
+      : [];
   const hosts = new Set<string>();
-  for (const e of m.entries ?? []) {
-    try {
-      if (e.url) hosts.add(new URL(e.url).hostname.toLowerCase());
-    } catch {
-      /* skip */
+  for (const r of records) {
+    if (!r || typeof r !== "object") continue;
+    const rec = r as { url?: unknown; finalUrl?: unknown; host?: unknown };
+    if (typeof rec.host === "string" && rec.host) hosts.add(rec.host.toLowerCase());
+    for (const u of [rec.url, rec.finalUrl]) {
+      if (typeof u !== "string" || !u) continue;
+      try {
+        hosts.add(new URL(u).hostname.toLowerCase());
+      } catch {
+        /* skip */
+      }
     }
   }
   return hosts;
 }
 
+/** Union of manifestHosts over several files. A missing or unreadable file throws. */
+export function loadExcludeHosts(paths: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const p of paths) for (const h of manifestHosts(fs.readFileSync(p, "utf8"))) out.add(h);
+  return out;
+}
+
 async function main(): Promise<void> {
   const a = parseArgs(process.argv.slice(2));
   if (!a.ranked || !a.out) {
-    process.stderr.write("usage: tsx bench/exp/sample.ts --ranked <csv> --out <dir> --seed 42 [--exclude-manifest <manifest.json>] [--max-sites n] [--max-minutes n] [--concurrency n] [--delay-ms n]\n");
+    process.stderr.write("usage: tsx bench/exp/sample.ts --ranked <csv> --out <dir> --seed 42 [--exclude <a.json,b.json,...>] [--exclude-manifest <manifest.json>] [--max-sites n] [--max-minutes n] [--concurrency n] [--delay-ms n]\n");
     process.exit(2);
   }
   const ranked = parseRanked(fs.readFileSync(a.ranked, "utf8"));
-  const excludeHosts = a["exclude-manifest"] ? manifestHosts(fs.readFileSync(a["exclude-manifest"], "utf8")) : new Set<string>();
+  const excludePaths = [a["exclude-manifest"], a.exclude]
+    .filter((x): x is string => Boolean(x))
+    .flatMap((x) => x.split(","))
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const excludeHosts = loadExcludeHosts(excludePaths);
+  if (excludePaths.length) process.stderr.write(`sample: excluding ${excludeHosts.size} host(s) from ${excludePaths.length} file(s)\n`);
   const stats = await runSampler(
     {
       ranked,

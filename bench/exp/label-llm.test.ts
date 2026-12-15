@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { emptyManifest, sha256, type CorpusEntry } from "../live/corpus.js";
 import { articleHtml, snap, BLOCK_HTML, S1, S2, S3, S4, BOILER } from "./fixtures.test-util.js";
-import { ADJ_SYSTEM, P1_SYSTEM, P2_SYSTEM, computeStats, labelPage, parseLabel, runLabelling, type PageResult } from "./label-llm.js";
+import { ADJ_SYSTEM, P1_SYSTEM, P2_SYSTEM, computeStats, labelPage, main, parseCliArgs, parseLabel, runLabelling, type PageResult } from "./label-llm.js";
 import type { LlmRunner } from "./runner.js";
 
 type Call = { model: string; system: string; prompt: string };
@@ -243,5 +243,60 @@ describe("runLabelling (resumable CLI core)", () => {
     await runLabelling({ corpus: dir, split: "dev", out, runner: f2.runner, concurrency: 1 });
     expect(f2.calls.length).toBe(6);
     expect(JSON.parse(fs.readFileSync(out, "utf8")).every((g: { status: { block: string } }) => g.status.block === "agreed")).toBe(true);
+  });
+
+  it("--max-usd stops starting new pages once this run's spend reaches the cap; cached pages cost nothing", async () => {
+    const dir = corpus();
+    const out = path.join(dir, "gold.json");
+    // Each page: two Haiku calls at 0.005 = 0.01.
+    const f1 = fakeRunner(() => good);
+    const s1 = await runLabelling({ corpus: dir, split: "holdout", out, runner: f1.runner, concurrency: 1, maxUsd: 0.015 });
+    expect(f1.calls).toHaveLength(4);
+    expect(s1.budget).toEqual({ maxUsd: 0.015, spentUsd: 0.02, stopped: true, unlabelled: 1 });
+    expect(JSON.parse(fs.readFileSync(out, "utf8"))).toHaveLength(2);
+    expect(JSON.parse(fs.readFileSync(out + ".stats.json", "utf8")).budget.stopped).toBe(true);
+
+    const f2 = fakeRunner(() => good);
+    const s2 = await runLabelling({ corpus: dir, split: "holdout", out, runner: f2.runner, concurrency: 1, maxUsd: 0.015 });
+    expect(f2.calls).toHaveLength(2);
+    expect(s2.budget).toEqual({ maxUsd: 0.015, spentUsd: 0.01, stopped: false, unlabelled: 0 });
+    expect(JSON.parse(fs.readFileSync(out, "utf8"))).toHaveLength(3);
+  });
+
+  it("refuses a non-positive or non-numeric --max-usd", async () => {
+    const dir = corpus();
+    const f = fakeRunner(() => good);
+    await expect(runLabelling({ corpus: dir, split: "dev", out: path.join(dir, "g.json"), runner: f.runner, maxUsd: 0 })).rejects.toThrow(/max-usd/);
+    await expect(runLabelling({ corpus: dir, split: "dev", out: path.join(dir, "g.json"), runner: f.runner, maxUsd: Number.NaN })).rejects.toThrow(/max-usd/);
+    expect(f.calls).toHaveLength(0);
+  });
+});
+
+describe("label-llm CLI: spend cap required", () => {
+  const base = ["--corpus", "/nonexistent-corpus", "--split", "dev", "--out", "/nonexistent-out/gold.json"];
+
+  it("parseCliArgs refuses to run without a positive --max-usd", () => {
+    expect(() => parseCliArgs(base)).toThrow(/--max-usd/);
+    for (const bad of ["0", "-1", "abc", "", "Infinity"]) expect(() => parseCliArgs([...base, "--max-usd", bad])).toThrow(/--max-usd/);
+    expect(() => parseCliArgs([...base, "--max-usd"])).toThrow(/--max-usd/);
+    expect(parseCliArgs([...base, "--max-usd", "2.5"])).toMatchObject({ corpus: "/nonexistent-corpus", split: "dev", maxUsd: 2.5 });
+  });
+
+  it("main never builds the paid runner when --max-usd is missing", async () => {
+    let built = 0;
+    const createRunner = () => {
+      built++;
+      return fakeRunner(() => good).runner;
+    };
+    await expect(main(base, { createRunner })).rejects.toThrow(/--max-usd/);
+    await expect(main([...base, "--max-usd", "0"], { createRunner })).rejects.toThrow(/--max-usd/);
+    expect(built).toBe(0);
+  });
+
+  it("with a cap, main builds the runner and starts the run", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llcli-"));
+    const f = fakeRunner(() => good);
+    await expect(main(["--corpus", path.join(dir, "missing"), "--split", "dev", "--out", path.join(dir, "g.json"), "--max-usd", "1"], { createRunner: () => f.runner })).rejects.toThrow(/manifest/);
+    expect(f.calls).toHaveLength(0);
   });
 });

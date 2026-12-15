@@ -146,6 +146,12 @@ describe("fetchFirst", () => {
     );
     expect(r).toEqual({ via: "render", reason: "caller:soft-404" });
   });
+
+  it("hands the caller's veto the HTTP status with the body", async () => {
+    const reject = vi.fn((_html: string, _status?: number) => null);
+    await fetchFirst("https://example.com/a", { fetch: async () => doc(article(), { status: 203 }) }, { reject });
+    expect(reject).toHaveBeenCalledWith(expect.stringContaining("<article>"), 203);
+  });
 });
 
 describe("fetchFirstEnabled", () => {

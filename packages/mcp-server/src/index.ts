@@ -16,7 +16,9 @@ import { registerTrackTools } from "./track-tools.js";
 import { publicCrawlInput, readPublicMarkdown } from "./public-crawl.js";
 import { publicGenerateInput, generatePublicTemplate, runTemplateGeneration } from "./public-generate.js";
 import { z } from "zod";
-import { egressUrl } from "./egress-url.js";
+import { egressRefusal, egressUrl } from "./egress-url.js";
+import { registerSnapshotRead, type SnapshotFetcher } from "./snapshot-read.js";
+import { snapshotFeatureEnabled } from "@hypercrawl/shared";
 import {
   htmlToMarkdown,
   runExtractTool,
@@ -93,6 +95,7 @@ import { cookieAccess } from "./cookie-access.js";
 import { registerBrowserTools, type SessionResolver } from "./browser-tools.js";
 import { registerScriptTools } from "./script-tools.js";
 import { defaultScriptReceiptStore, pgTenantRunner } from "./script-receipts.js";
+import { defaultScriptCatalog } from "./script-catalog.js";
 import { pgActionHistory } from "./script-policy.js";
 import { registerAnalyzeTools, type StoredTool } from "./analyze-tools.js";
 import { TenantEventRings, TenantSessionNotices, processSessionNoticeStore, registerOpsTools } from "./ops-tools.js";
@@ -106,6 +109,7 @@ import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } f
 import { withBrowserContext } from "./browser-gate.js";
 import { ledgerSpend, type SpendSink } from "./spend-ledger.js";
 import { isQuotaExceeded, quotaToolResult } from "./quota.js";
+import { compactToolList } from "./tool-list-compact.js";
 
 export interface FetchOpts {
   waitUntil?: "load" | "domcontentloaded" | "networkidle";
@@ -157,7 +161,7 @@ function pathOfApi(url: string): string {
 }
 
 export interface ServerDeps {
-  /** P7.3 action scripts (hypercrawl_act action=script): authored-script catalog; default process memory. */
+  /** P7.3 action scripts (hypercrawl_act action=script): authored-script catalog; default Postgres when a database is configured, else process memory. */
   scriptCatalog?: import("@hypercrawl/scripts").ScriptCatalog;
   /** Runtime idempotency records for action scripts; default Postgres when a database is configured, else process memory. */
   scriptIdempotencyStore?: import("@hypercrawl/scripts").IdempotencyStore;
@@ -171,6 +175,14 @@ export interface ServerDeps {
   /** Process-built stores, scoped to each verified MCP caller. */
   runTools?: RunToolsDeps;
   fetchHtml: (url: string, opts?: FetchOpts) => Promise<string>;
+  /**
+   * HYPERCRAWL_SNAPSHOT=1 (experimental): renders a page and returns its HTML and aria
+   * snapshot for hypercrawl_read format=snapshot. buildServerDeps wires the markdown read's
+   * escalation ladder; default: one core fetchRenderedSnapshot render.
+   */
+  fetchSnapshot?: SnapshotFetcher;
+  /** HYPERCRAWL_SNAPSHOT: an aria snapshot of HTML fetched without a browser (fetch first). */
+  snapshotFromHtml?: (url: string, html: string, opts?: { styles?: boolean }) => Promise<{ aria: string; title: string }>;
   /**
    * The server's per-host throttle. `fetchHtml` and `fetchPage` already wait on it for
    * every request they send, so callers must not wait on it again.
@@ -228,7 +240,7 @@ export interface ServerDeps {
   fetchPage?: (
     url: string,
     opts?: FetchOpts,
-  ) => Promise<{ html: string; blocked: boolean; via?: string }>;
+  ) => Promise<{ html: string; blocked: boolean; via?: string; status?: number }>;
   registry: Registry;
   /**
    * Tenant the server operates on. P1: resolved PER REQUEST — buildServerDeps
@@ -533,11 +545,14 @@ async function clampToDailyBudget(deps: Pick<ServerDeps, "spendBudget">, request
  * and the REST `POST /apply` route: the daily spend cap (refused when spent, maxUsd clamped
  * to what is left), one browser-context slot (kind "apply"), and the model spend written to
  * the daily ledger. `confirm` reaches the orchestrator VERBATIM via buildApplyConfig.
- * Throws QuotaExceededError when a quota refuses the run.
+ * Throws QuotaExceededError when a quota refuses the run. `onStart` is called right before the
+ * application itself runs (after the spend quota and the context slot admitted it), so a caller
+ * can tell a refusal before anything was submitted from a failure during the run.
  */
 export async function runApplyWithBudget(
   deps: Pick<ServerDeps, "tenantId" | "spendBudget" | "recordSpend" | "executeApplication">,
   input: ApplyInput,
+  onStart?: () => void,
 ): Promise<ApplyResultPayload> {
   const tenantId = deps.tenantId;
   const maxUsd = await clampToDailyBudget(deps, input.maxUsd ?? 1.0);
@@ -545,11 +560,90 @@ export async function runApplyWithBudget(
   const applyConfig = buildApplyConfig({ ...input, ...(capped ? { maxUsd } : {}) });
   // Injected executeApplication (tests) takes only config; the real default path opens a
   // page on the selected backend, drives it, runs the gate, and always closes it.
-  const result = await withBrowserContext("apply", tenantId, () => deps.executeApplication
-    ? deps.executeApplication(applyConfig)
-    : defaultExecuteApplication(applyConfig));
+  const result = await withBrowserContext("apply", tenantId, () => {
+    onStart?.();
+    return deps.executeApplication ? deps.executeApplication(applyConfig) : defaultExecuteApplication(applyConfig);
+  });
   ledgerSpend(deps.recordSpend, "apply", tenantId, result.usdSpent);
   return compactApplyResult(result);
+}
+
+type ApplyDeps = Pick<ServerDeps, "tenantId" | "spendBudget" | "recordSpend" | "executeApplication">;
+
+/** A confirmed application: submitted (or replayed), or refused by the run-once guard. */
+export type ConfirmedApply =
+  | { ok: true; payload: ApplyResultPayload }
+  | { ok: false; reason: "key_reused" | "in_doubt"; key: string; detail?: string };
+
+/**
+ * Submit a confirmed application at most once per tenant and key, shared by the
+ * `hypercrawl_apply` MCP tool and the REST `POST /apply` route (one guard, so an application
+ * confirmed on one surface is not submitted again through the other). A confirmed submit has
+ * no durable receipt: it runs once per key, a repeat replays the first payload, a repeat after a
+ * failure is refused as in doubt (it may have gone through), and a key reused for a different
+ * application is refused (commit-once.ts). Without an idempotencyKey the key is derived from
+ * the application itself (url, profile, context, session), as action scripts derive theirs.
+ * Errors from the run (a quota refusal included) are thrown to the caller on the first call.
+ * A refusal before the application started (the spend quota, no browser-context slot) frees
+ * the key, so a retry runs normally; a failure once it started keeps the key in doubt.
+ */
+export async function applyConfirmedOnce(
+  deps: ApplyDeps,
+  input: ApplyInput,
+  opts: { tenantId: string; idempotencyKey?: string },
+): Promise<ConfirmedApply> {
+  const application = stable({ url: input.url, profile: input.profile, context: input.context, storageState: input.storageState });
+  const key = opts.idempotencyKey ?? `derived:${createHash("sha256").update(application).digest("hex")}`;
+  let started = false;
+  return (await runOnce(`apply\u0000${opts.tenantId}\u0000${key}`, application,
+    async (): Promise<ConfirmedApply> => ({
+      ok: true,
+      payload: await runApplyWithBudget(deps, { ...input, confirm: true }, () => { started = true; }),
+    }), {
+      keepOnFailure: true,
+      freeOnError: () => !started,
+      mismatch: (): ConfirmedApply => ({ ok: false, reason: "key_reused", key }),
+      inDoubt: (detail): ConfirmedApply => ({ ok: false, reason: "in_doubt", key, detail }),
+    })) as ConfirmedApply;
+}
+
+/** The answer of a refused confirmed apply, for both surfaces. */
+function confirmedApplyRefusal(who: string, r: Extract<ConfirmedApply, { ok: false }>, keyGiven: boolean): string {
+  if (r.reason === "key_reused") return `${who}: idempotencyKey "${r.key}" was already used for a different application; use a new key.`;
+  return (
+    `${who}: this application was already submitted with confirm:true and failed after it started (${r.detail ?? "error"}). ` +
+    "It may or may not have gone through, so it is not submitted again. Check the target" +
+    (keyGiven ? ", then use a new idempotencyKey if it did not go through." : ", then pass a new idempotencyKey if it did not go through.")
+  );
+}
+
+/**
+ * The REST `POST /apply` route after auth, quota admission and JSON parsing: validates the
+ * body, applies the egress check, and runs the application. `confirm: true` goes through
+ * {@link applyConfirmedOnce} (409 when the guard refuses); anything else is a dry-run preview,
+ * never recorded. Throws what the run throws (QuotaExceededError included).
+ */
+export async function restApply(deps: ApplyDeps, body: unknown): Promise<{ status: number; json: unknown }> {
+  const input = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Partial<ApplyInput> & { idempotencyKey?: unknown };
+  if (!input.url || typeof input.url !== "string") return { status: 400, json: { error: "url is required" } };
+  if (!input.profile || typeof input.profile !== "object") {
+    return { status: 400, json: { error: "profile is required (CreatorProfile { fields, answers? })" } };
+  }
+  const key = input.idempotencyKey;
+  if (key !== undefined && (typeof key !== "string" || key.length < 1 || key.length > 200)) {
+    return { status: 400, json: { error: "idempotencyKey must be a string of 1 to 200 characters" } };
+  }
+  const refusal = await egressRefusal(input.url);
+  if (refusal) return { status: 400, json: { error: refusal } };
+  const { idempotencyKey: _key, ...rest } = input;
+  const application = rest as ApplyInput;
+  if (application.confirm !== true) return { status: 200, json: await runApplyWithBudget(deps, application) };
+  const r = await applyConfirmedOnce(deps, application, { tenantId: deps.tenantId ?? "", ...(key !== undefined ? { idempotencyKey: key as string } : {}) });
+  if (r.ok) return { status: 200, json: r.payload };
+  return {
+    status: 409,
+    json: { error: confirmedApplyRefusal("POST /apply", r, key !== undefined), code: r.reason === "in_doubt" ? "IN_DOUBT" : "IDEMPOTENCY_KEY_REUSED" },
+  };
 }
 
 /** Raw apply input shared by the `hypercrawl_apply` MCP tool and the REST `POST /apply` route. */
@@ -808,7 +902,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
                     const ff = await fetchFirst(
                       uu,
                       { fetch: (x) => plainDoc(x) },
-                      { reject: (h) => classifyCrawlBody(h, { rendered: false, url: uu })?.code ?? null },
+                      { reject: (h, status) => classifyCrawlBody(h, { rendered: false, url: uu, status })?.code ?? null },
                     );
                     if (ff.via !== "fetch") return null;
                     plainPages.set(uu, ff.html);
@@ -1058,7 +1152,9 @@ export function createServer(deps: ServerDeps): McpServer {
   // The stateful browser surface. Capped so a loop of opens cannot exhaust the VM,
   // idle-swept so an abandoned session cannot hold a Chromium context forever.
   const browserSessions = deps.browserSessions ?? processBrowserSessionStore();
+  const refStepReceipts = deps.scriptIdempotencyStore ?? defaultScriptReceiptStore(process.env);
   registerBrowserTools(server, browserSessions, deps.resolveStorageState, () => deps.tenantId, {
+    ...(refStepReceipts ? { receipts: refStepReceipts } : {}),
     resolveSession: deps.authLoad,
     ...(deps.authMarkFailed ? { markFailed: deps.authMarkFailed } : {}),
   });
@@ -1550,6 +1646,15 @@ export function createServer(deps: ServerDeps): McpServer {
     return { content: [{ type: "text" as const, text: await readPublicMarkdown(url) }] };
   }
 
+  /** A page the plain fetch may serve: no platform route, no residential-only host, no LinkedIn. */
+  const plainFetchable = (url: string) => Boolean(deps.fetchPlain) && !isLinkedInUrl(url) &&
+    !resolveProviderByUrl(url) && !staysOnRoutedRead(url) && !requiresIpRoyalProxy(url);
+  /** A stored login for the page keeps the read on the render path (a lookup error counts as one). */
+  const hasStoredLogin = async (url: string): Promise<boolean> => {
+    if (!deps.resolveStorageState) return false;
+    try { return Boolean(await deps.resolveStorageState(url)); } catch { return true; }
+  };
+
   server.registerTool(
     "hypercrawl_crawl",
     {
@@ -1580,7 +1685,7 @@ export function createServer(deps: ServerDeps): McpServer {
       // Match REST /v1/crawl: fetch failures become structured envelopes
       // (UNREACHABLE / TIMEOUT / …) instead of raw Playwright strings (#230).
       const { url, format, waitUntil, actions, includeData, backend, headless } = args;
-      const { classifyCrawlBody, classifyCrawlError, fetchCrawlHtml } = await import("./site-tools.js");
+      const { classifyCrawlBody, classifyCrawlError, fetchCrawlPage } = await import("./site-tools.js");
       const budget = scrapeTimeoutMs(args.budgetMs);
       if (budget === "invalid") {
         return {
@@ -1600,6 +1705,8 @@ export function createServer(deps: ServerDeps): McpServer {
       // default page budget (HYPERCRAWL_PAGE_BUDGET_MS). null only when that setting is 0.
       const deadlineAt = pageDeadlineAt(budget);
       let html: string;
+      // What the fetch layer knew about the body: HTTP status and the ladder's blocked flag.
+      let page: import("./site-tools.js").CrawlPage = { html: "" };
       let via: "fetch" | "render" = "render";
       // Why a render happened instead of the plain fetch; reported in _meta.fetchFirst.
       let fetchFirstReason = "skipped";
@@ -1607,13 +1714,9 @@ export function createServer(deps: ServerDeps): McpServer {
         // Fetch first: a plain GET, accepted only when it reads as a real page. Anything that
         // drives or identifies the page (actions, waitUntil, backend, headless, html/data output),
         // a platform route, or a stored login keeps the render path exactly as before.
-        const fetchEligible = Boolean(deps.fetchPlain) && format !== "html" && !includeData && !waitUntil &&
-          !actions?.length && !backend && headless === undefined && !isLinkedInUrl(url) &&
-          !resolveProviderByUrl(url) && !staysOnRoutedRead(url) && !requiresIpRoyalProxy(url);
-        let storedLogin = false;
-        if (fetchEligible && deps.resolveStorageState) {
-          try { storedLogin = Boolean(await deps.resolveStorageState(url)); } catch { storedLogin = true; }
-        }
+        const fetchEligible = format !== "html" && !includeData && !waitUntil &&
+          !actions?.length && !backend && headless === undefined && plainFetchable(url);
+        const storedLogin = fetchEligible && await hasStoredLogin(url);
         let fetched: string | undefined;
         if (fetchEligible && !storedLogin) {
           const ff = await fetchFirst(
@@ -1623,7 +1726,7 @@ export function createServer(deps: ServerDeps): McpServer {
               enabled: args.fetchFirst !== false && fetchFirstEnabled(process.env),
               // The crawl's own body checks (challenge markers, WAF denial, soft 404, empty) would
               // refuse this page after the fact; let the render path try instead.
-              reject: (h) => classifyCrawlBody(h, { rendered: false, url })?.code ?? null,
+              reject: (h, status) => classifyCrawlBody(h, { rendered: false, url, status })?.code ?? null,
             },
           );
           if (ff.via === "fetch") { fetched = ff.html; via = "fetch"; } else fetchFirstReason = ff.reason;
@@ -1634,17 +1737,25 @@ export function createServer(deps: ServerDeps): McpServer {
           ...(headless !== undefined ? { headless } : {}),
           deadlineAt,
         };
-        // When waitUntil is omitted, fetchCrawlHtml retries EMPTY SPA shells
+        // The render keeps the document's status and the ladder's blocked verdict (fetchPage),
+        // so the body check below sees a 403 / challenge without a marker phrase.
+        const renderPage = async (u: string, o: FetchOpts) => {
+          if (!deps.fetchPage) return { html: await deps.fetchHtml(u, o) };
+          const p = await deps.fetchPage(u, o);
+          return { html: p.html, blocked: p.blocked, ...(p.status !== undefined ? { status: p.status } : {}) };
+        };
+        // When waitUntil is omitted, fetchCrawlPage retries EMPTY SPA shells
         // once with `load` (prospeo #230). Explicit waitUntil is honored as-is.
-        html = fetched !== undefined
-          ? fetched
+        page = fetched !== undefined
+          ? { html: fetched }
           : waitUntil
-          ? await deps.fetchHtml(url, { ...captureOpts, waitUntil })
-          : await fetchCrawlHtml(
-              (u, o) => deps.fetchHtml(u, { ...captureOpts, ...o }),
+          ? await renderPage(url, { ...captureOpts, waitUntil })
+          : await fetchCrawlPage(
+              (u, o) => renderPage(u, { ...captureOpts, ...o }),
               url,
               { deadlineAt },
             );
+        html = page.html;
       } catch (err) {
         const envelope = classifyCrawlError(err);
         return {
@@ -1665,7 +1776,12 @@ export function createServer(deps: ServerDeps): McpServer {
       // Same classifier as REST /v1/crawl: challenge/empty are errors, but a
       // video transcript or frames can rescue an otherwise EMPTY shell (#230).
       const { crawlWithVideoEnrichment, videoCrawlContentBlocks } = await import("./crawl-video.js");
-      const bodyProblem = classifyCrawlBody(html, { url, rendered: via !== "fetch" });
+      const bodyProblem = classifyCrawlBody(html, {
+        url,
+        rendered: via !== "fetch",
+        ...(page.status !== undefined ? { status: page.status } : {}),
+        ...(page.blocked !== undefined ? { blocked: page.blocked } : {}),
+      });
       const enriched = await crawlWithVideoEnrichment(html, url, { deadlineAt });
       if (bodyProblem && bodyProblem.code !== "EMPTY") {
         return {
@@ -1699,6 +1815,22 @@ export function createServer(deps: ServerDeps): McpServer {
       };
     },
   );
+
+  if (snapshotFeatureEnabled()) {
+    registerSnapshotRead(server, {
+      ...(deps.fetchSnapshot ? { fetchSnapshot: deps.fetchSnapshot } : {}),
+      // Fetch first, exactly as the markdown read decides it.
+      ...(deps.snapshotFromHtml ? { snapshotFromHtml: deps.snapshotFromHtml } : {}),
+      ...(deps.fetchPlain && deps.snapshotFromHtml ? {
+        fetchFirst: {
+          fetchPlain: deps.fetchPlain,
+          snapshotFromHtml: deps.snapshotFromHtml,
+          eligible: async (url: string) => plainFetchable(url) && !(await hasStoredLogin(url)),
+        },
+      } : {}),
+      recordOk: (host) => deps.registry.recordRequest(deps.tenantId, host, "ok"),
+    });
+  }
 
   server.registerTool(
     "hypercrawl_data",
@@ -2208,40 +2340,33 @@ export function createServer(deps: ServerDeps): McpServer {
         }
       };
       if (confirm !== true) return submit();
-      // A confirmed submit has no durable receipt: it runs once per key, and a repeat after a
-      // failure answers "in doubt" instead of submitting again (commit-once.ts).
-      const application = stable({ url, profile, context, storageState });
-      const key = idempotencyKey ?? `derived:${createHash("sha256").update(application).digest("hex")}`;
-      return (await runOnce(`apply\u0000${currentTenantId() ?? deps.tenantId ?? ""}\u0000${key}`, application, submit, {
-        keepOnFailure: true,
-        mismatch: () => ({
-          isError: true,
-          content: [{ type: "text" as const, text: `hypercrawl_apply: idempotencyKey "${key}" was already used for a different application; use a new key.` }],
-        }),
-        inDoubt: (detail) => ({
-          isError: true,
-          content: [{
-            type: "text" as const,
-            text:
-              `hypercrawl_apply: this application was already submitted with confirm:true and failed after it started (${detail}). ` +
-              "It may or may not have gone through, so it is not submitted again. Check the target" +
-              (idempotencyKey ? ", then use a new idempotencyKey if it did not go through." : ", then pass a new idempotencyKey if it did not go through."),
-          }],
-        }),
-      })) as Awaited<ReturnType<typeof submit>>;
+      // A confirmed submit runs once per key (derived when none is given), shared with REST POST /apply.
+      try {
+        const r = await applyConfirmedOnce(deps, {
+          url, profile: profile as CreatorProfile, context, confirm, backend, headless, driver, storageState, maxSteps, maxUsd,
+        }, { tenantId: currentTenantId() ?? deps.tenantId ?? "", ...(idempotencyKey ? { idempotencyKey } : {}) });
+        if (r.ok) return { content: [{ type: "text" as const, text: JSON.stringify(r.payload, null, 2) }] };
+        return { isError: true, content: [{ type: "text" as const, text: confirmedApplyRefusal("hypercrawl_apply", r, idempotencyKey !== undefined) }] };
+      } catch (error) {
+        if (isQuotaExceeded(error)) return quotaToolResult(error);
+        throw error;
+      }
     },
   );
 
   // P7.3 action scripts in an open session (hypercrawl_act action=script).
   const scriptReceipts = deps.scriptIdempotencyStore ?? defaultScriptReceiptStore(process.env);
+  // Authored scripts: Postgres whenever a database is configured, so a restart does not re-author.
+  const scriptCatalog = deps.scriptCatalog ?? defaultScriptCatalog(process.env, () => deps.tenantId);
   registerScriptTools(server, browserSessions, () => deps.tenantId, {
-    ...(deps.scriptCatalog ? { catalog: deps.scriptCatalog } : {}),
+    ...(scriptCatalog ? { catalog: scriptCatalog } : {}),
     ...(scriptReceipts ? { idempotencyStore: scriptReceipts } : {}),
     // With a database the caps read the receipts table, so restarts and replicas share them.
     ...(!deps.scriptIdempotencyStore && scriptReceipts ? { actionHistory: pgActionHistory(pgTenantRunner) } : {}),
   });
 
   applyToolsets(server, toolCatalog, deps.toolsets ?? process.env.HYPERCRAWL_TOOLSETS);
+  compactToolList(server);
   return server;
 }
 

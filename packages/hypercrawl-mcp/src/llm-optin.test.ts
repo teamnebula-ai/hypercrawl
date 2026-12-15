@@ -6,8 +6,7 @@ import { fileURLToPath } from "node:url";
 import { llmStartupNotice } from "./server.js";
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), "..");
-// Not asserted here: that the bundle starts. It does not at dbfc3a2 either (bundled
-// zod throws "Class2 is not a constructor" at load), a separate, pre-existing defect.
+// That the bundle starts is asserted in bundle-load.test.ts.
 
 describe("startup notice for the LLM opt-in", () => {
   it("says nothing on a default install with no model configured", () => {

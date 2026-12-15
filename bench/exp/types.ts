@@ -45,7 +45,7 @@ export interface ExpGold {
   labellers: string[];
 }
 
-export type ArmName = "A-main" | "B-branch" | "C-readability";
+export type ArmName = "A-main" | "B-branch" | "C-readability" | "D-variant";
 
 /** What one arm returned for one page in one live round. */
 export interface ArmResult {

@@ -23,7 +23,7 @@ describe("planner templates", () => {
       ["post", "verb", "hypercrawl_act"],
     ]);
     const read = plan.steps[1]!;
-    expect(read.kind === "verb" && read.forEach).toEqual({ $ref: "find.results" });
+    expect(read.kind === "verb" && read.forEach).toEqual({ $ref: "find.records" });
     const post = plan.steps.at(-1)!;
     // The post runs through hypercrawl_act action=apply: the only act action with a
     // dry-run gate. It fills the compose form from the caller's draft.

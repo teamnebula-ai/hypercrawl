@@ -28,6 +28,7 @@ import { currentTenant } from "./tenant-context.js";
 import { runOnce, stable } from "./commit-once.js";
 import { capabilityKeyOf } from "@hypercrawl/core";
 import { logVerbCall } from "@hypercrawl/router";
+import { snapshotFeatureEnabled } from "@hypercrawl/shared";
 
 const str = (d?: string) => (d ? z.string().describe(d) : z.string()).optional();
 const num = (d?: string) => (d ? z.number().describe(d) : z.number()).optional();
@@ -39,6 +40,10 @@ const waitUntil = z.enum(["load", "domcontentloaded", "networkidle"]).optional()
 
 const omit = (args: Record<string, unknown>, keys: string[]) =>
   Object.fromEntries(Object.entries(args).filter(([k]) => !keys.includes(k)));
+const pick = (args: Record<string, unknown>, keys: string[]) =>
+  Object.fromEntries(Object.entries(args).filter(([k, v]) => keys.includes(k) && v !== undefined));
+/** Keys hypercrawl_crawl_snapshot takes (HYPERCRAWL_SNAPSHOT). */
+const SNAPSHOT_READ_KEYS = ["url", "waitUntil", "headless", "maxLines", "fetchFirst", "interactive"];
 
 /** Site traversal keys shared by read mode=site, data action=site and find action=map. */
 const siteShape = {
@@ -103,13 +108,25 @@ const READ: Facade = {
       return { tool: "hypercrawl_crawl_site", args: { ...omit(rest, pageOnlyKeys), intent: "markdown" } };
     }
     if (rest.public === true) return { tool: "hypercrawl_crawl_public", args: { url: rest.url } };
-    return { tool: "hypercrawl_crawl", args: omit(rest, [...siteKeys, ...Object.keys(trackShape), "public"]) };
+    // format=snapshot exists only with HYPERCRAWL_SNAPSHOT=1 (the facade schema refuses it otherwise).
+    if (rest.format === "snapshot") return { tool: "hypercrawl_crawl_snapshot", args: pick(rest, SNAPSHOT_READ_KEYS) };
+    return { tool: "hypercrawl_crawl", args: omit(rest, [...siteKeys, ...Object.keys(trackShape), "public", "maxLines", "interactive"]) };
   },
-  targets: ["hypercrawl_crawl", "hypercrawl_crawl_public", "hypercrawl_crawl_site"],
+  flagged: () => snapshotFeatureEnabled() ? {
+    shape: {
+      format: z.enum(["markdown", "html", "snapshot"]).optional()
+        .describe("snapshot (experimental): compact accessibility tree, one line per node, @refs on controls"),
+      maxLines: num("format=snapshot: line cap (default 400)"),
+      interactive: bool("format=snapshot: controls and headings only (default cap 100)"),
+    },
+  } : undefined,
+  targets: ["hypercrawl_crawl", "hypercrawl_crawl_public", "hypercrawl_crawl_site", "hypercrawl_crawl_snapshot"],
   injects: { hypercrawl_crawl_site: ["intent"] },
   passthrough: true,
+  // budgetMs: the page deadline, a hidden hypercrawl_crawl option (docs/error-codes.md).
+  hiddenArgs: ["budgetMs"],
   annotations: { readOnlyHint: true, openWorldHint: true },
-  invoke: routeLogged("read", (args) => `read:${args.mode === "site" ? "site" : args.public === true ? "public" : "page"}`),
+  invoke: routeLogged("read", (args) => `read:${args.mode === "site" ? "site" : args.public === true ? "public" : args.format === "snapshot" ? "snapshot" : "page"}`),
 };
 
 const DATA: Facade = {
@@ -191,8 +208,28 @@ const ACT: Facade = {
   },
   targets: [
     ...BROWSER_STEPS.map((a) => `hypercrawl_browser_${a}`), "hypercrawl_browser_read_page", "hypercrawl_agent", "hypercrawl_apply",
-    "hypercrawl_script_run",
+    "hypercrawl_script_run", "hypercrawl_browser_observe", "hypercrawl_browser_step",
   ],
+  flagged: () => snapshotFeatureEnabled() ? {
+    // HYPERCRAWL_SNAPSHOT=1 only: the actions, keys and description below exist only then.
+    actions: { observe: "hypercrawl_browser_observe", step: "hypercrawl_browser_step" },
+    description:
+      "Act on a site. Browser steps need sessionId from hypercrawl_session action=open; snapshot lists elements " +
+      "with refs. observe (experimental): compact tree with @refs and a snapshotId; step: one op " +
+      "(click|fill|select|press|scroll|wait|navigate) by ref (or role+name) from the latest snapshotId, returns the " +
+      "diff and a new snapshotId; an irreversible step needs confirm:true. agent: an LLM drives a browser from url " +
+      "toward goal. apply: fill a form from profile; DRY-RUN unless confirm:true, which needs idempotencyKey; so is " +
+      "script (scriptId, inputs; author:true first). A keyed call runs once; repeats return the first result.",
+    shape: {
+      snapshotId: str("step: from observe or the previous step"),
+      op: z.enum(["click", "fill", "select", "press", "scroll", "wait", "navigate"]).optional(),
+      name: str("step: accessible name, with role, instead of ref"),
+      maxLines: num("observe: line cap (default 400)"),
+      interactive: bool("observe: controls and headings only (default cap 100)"),
+      ms: num("step wait: timeout or pause"),
+      urlChange: bool("step wait: until the page navigates"),
+    },
+  } : undefined,
   invoke: actInvoke,
 };
 
@@ -219,7 +256,39 @@ const FIND: Facade = {
   },
   targets: ["hypercrawl_search", "hypercrawl_map", "hypercrawl_platform"],
   injects: { hypercrawl_platform: ["capability"] },
+  invoke: findInvoke,
 };
+
+type TextResult = { isError?: boolean; content?: Array<{ type?: string; text?: string }> };
+
+/**
+ * action=platform: hypercrawl_platform explains a platform that cannot answer (an upstream
+ * refusal, an unknown provider, an unsupported capability) in plain text with no isError.
+ * A caller reading `records` would then fail to resolve against it with no error to act
+ * on, so through the find verb any non-error answer that is not a JSON object becomes a
+ * typed error: code PLATFORM_UNAVAILABLE (docs/error-codes.md), with the upstream HTTP
+ * status when the message names one.
+ */
+async function findInvoke(args: Record<string, unknown>, run: () => Promise<unknown>): Promise<unknown> {
+  const r = await run();
+  if (args.action !== "platform") return r;
+  const res = r as TextResult | undefined;
+  if (!res || res.isError || !Array.isArray(res.content)) return r;
+  const text = res.content.map((c) => (typeof c.text === "string" ? c.text : "")).join("\n").trim();
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return r;
+  } catch {
+    /* plain text: an explanation, not records */
+  }
+  const status = /\bHTTP (\d{3})\b/.exec(text)?.[1];
+  const body = {
+    code: "PLATFORM_UNAVAILABLE", retryable: false, error: text || "the platform returned no records",
+    ...(typeof args.platform === "string" ? { platform: args.platform } : {}),
+    ...(status ? { status: Number(status) } : {}),
+  };
+  return { isError: true, content: [{ type: "text", text: JSON.stringify(body) }] };
+}
 
 const SESSION_ROUTES: Record<string, Partial<Record<"login" | "account" | "browser", string>>> = {
   list: { login: "hypercrawl_auth_list", account: "hypercrawl_account_list", browser: "hypercrawl_browser_list" },
@@ -319,18 +388,18 @@ const STATUS: Facade = {
   name: "hypercrawl_status",
   description:
     "Read-only state. action=server (default): version. setup: configured capabilities. metrics, events, speed: " +
-    "telemetry. scripts: learned tools (domain). script: one (domain, tool).",
+    "telemetry. scripts: action scripts. tools: learned extract tools; tool: one (domain, tool).",
   // Only state reads: the bridge treats a call named hypercrawl_status as stateless (it
   // retains no engine), so nothing here may fetch a page or use a browser session.
   shape: { domain: str(), tool: str(), url_pattern: str(), limit: num() },
   actions: {
     server: "hypercrawl_status", setup: "hypercrawl_setup", metrics: "hypercrawl_metrics", events: "hypercrawl_events",
-    speed: "hypercrawl_speed", scripts: "hypercrawl_tools", script: "hypercrawl_tool_get",
+    speed: "hypercrawl_speed", scripts: "hypercrawl_script_list", tools: "hypercrawl_tools", tool: "hypercrawl_tool_get",
   },
   defaultAction: "server",
   targets: [
     "hypercrawl_status", "hypercrawl_setup", "hypercrawl_metrics", "hypercrawl_events", "hypercrawl_speed",
-    "hypercrawl_tools", "hypercrawl_tool_get",
+    "hypercrawl_script_list", "hypercrawl_tools", "hypercrawl_tool_get",
   ],
   annotations: { readOnlyHint: true },
 };
@@ -366,8 +435,10 @@ async function actInvoke(args: Record<string, unknown>, run: () => Promise<unkno
     return refuse("confirm:true commits an irreversible write and needs an idempotencyKey (any unique string you reuse on retry).");
   }
   // A dry-run (a gated action without confirm:true) commits nothing: never recorded, so the
-  // same key can confirm after a preview.
-  if (!key || (gated && args.confirm !== true)) return run();
+  // same key can confirm after a preview. A ref step (HYPERCRAWL_SNAPSHOT) takes its key to
+  // its own durable receipt: each step names a new snapshotId, so this slot's argument
+  // fingerprint would refuse every retry as a different call.
+  if (!key || (gated && args.confirm !== true) || action === "step") return run();
 
   const committing = gated && args.confirm === true && !DURABLE_RECEIPTS.has(action);
   return runOnce(`verb\u0000${currentTenant() ?? ""}\u0000${key}`, stable(omit(args, ["idempotencyKey"])), run, {

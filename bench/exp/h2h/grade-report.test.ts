@@ -102,3 +102,42 @@ describe("report", () => {
     expect(summarize(rows).notRun).toBe(1);
   });
 });
+
+describe("browser-readable block scoring (secondary)", () => {
+  const blocked: ExpGold = { ...gold, block: { blocked: true }, status: { block: "agreed" } };
+  const REAL = [
+    "# A real page",
+    "",
+    "This page has a heading and several sentences of ordinary text, the kind a browser shows once a page has loaded properly.",
+    "It talks about products, opening hours and delivery options, and it links to other sections of the same site for more.",
+    "Nothing here asks the reader to prove they are a person, and nothing here is an error message or a denial of access.",
+  ].join("\n");
+
+  it("gradeRead: the default is the strict rule; browser-readable counts real content as right", () => {
+    const r = arm({ blocked: false, markdown: REAL });
+    expect(gradeRead(blocked, r)).toMatchObject({ success: false, confidentWrong: true });
+    expect(gradeRead(blocked, r, { blockScoring: "strict" })).toEqual(gradeRead(blocked, r));
+    expect(gradeRead(blocked, r, { blockScoring: "browser-readable" })).toMatchObject({ success: true, confidentWrong: false });
+    expect(gradeRead(blocked, arm({ blocked: false, markdown: "Just a moment... Checking your browser." }), { blockScoring: "browser-readable" })).toMatchObject({
+      success: false,
+      confidentWrong: true,
+    });
+  });
+
+  it("renderReport: rows with a secondary grade add a labelled section after the primary table", () => {
+    const row = (i: number, success: boolean, secondary?: { success: boolean; confidentWrong: boolean }): TaskRow => ({
+      driver: "router", taskId: `t${i}`, kind: "read", success, confidentWrong: !success, latencyMs: 100, toolCalls: 1,
+      tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, usd: 0, ran: true,
+      ...(secondary ? { secondary: { blockScoring: "browser-readable" as const, ...secondary, why: "" } } : {}),
+    });
+    const plain = renderReport({ rows: [row(1, false), row(2, true)], notes: [] });
+    expect(plain).not.toMatch(/browser-readable/i);
+    const md = renderReport({ rows: [row(1, false, { success: true, confidentWrong: false }), row(2, true, { success: true, confidentWrong: false })], notes: [] });
+    const p = md.indexOf("Primary scoring");
+    const s = md.indexOf("## Secondary scoring: browser-readable block rule");
+    expect(p).toBeGreaterThanOrEqual(0);
+    expect(s).toBeGreaterThan(p);
+    expect(md.slice(0, s)).toMatch(/\| router \| all \| 2 \| 0 \| 50\.0 /);
+    expect(md.slice(s)).toMatch(/\| router \| all \| 2 \| 0 \| 100\.0 /);
+  });
+});

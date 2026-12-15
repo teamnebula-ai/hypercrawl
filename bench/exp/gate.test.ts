@@ -242,6 +242,19 @@ describe("runGate CLI", () => {
     expect(ledger[0].purpose).toMatch(/gate/);
   });
 
+  it("records which holdout the gold belongs to", () => {
+    const s = setup("holdout");
+    const dir = join(s.root, "holdout2");
+    mkdirSync(dir);
+    const goldPath = join(dir, "gold.json");
+    writeFileSync(goldPath, readFileSync(s.goldPath));
+    const args = ["--baseline-live", s.dirs.base, "--current-live", s.dirs.cur, "--gold", goldPath];
+    expect(() => runGate(args, { env: {}, ledgerPath: s.ledgerPath })).toThrow(/sealed/);
+    runGate(args, { env: { HYPERCRAWL_EXP_HOLDOUT: "1" }, ledgerPath: s.ledgerPath, gitSha: "abc", resamples: 200 });
+    const ledger = JSON.parse(readFileSync(s.ledgerPath, "utf8"));
+    expect(ledger[0].holdout).toBe("holdout2");
+  });
+
   it("report mode reads report.json files", () => {
     const s = setup("dev");
     const gold = mkGold();

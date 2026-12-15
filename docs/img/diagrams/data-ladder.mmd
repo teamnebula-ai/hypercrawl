@@ -1,0 +1,11 @@
+flowchart TD
+    IN["acquire url + what you need<br/>(budget: USD + time)"] --> T0{"Learned recipe<br/>for this page pattern?"}
+    T0 -- yes --> R0["Tier 0 · one plain GET<br/>+ structure check"]
+    T0 -- no --> T1
+    R0 -- "fails check" --> T1
+    T1["Tier 1 · waterfall<br/>1. replay a learned API call<br/>2. embedded data: JSON-LD, hydration state<br/>3. verified text: the answer is in the main text<br/>4. markdown floor"]
+    T1 -- "not verified" --> T2["Tier 2 · learned extraction tool"]
+    T2 -- "not verified" --> T3["Tiers 3-5 · DOM agent → set-of-marks → vision<br/>(only with HYPERCRAWL_LLM=1)"]
+    T3 -- "not verified" --> FAIL["No data, and it says so"]
+    R0 & T1 & T2 & T3 -- "verified" --> OK["Data + which tier answered + cost"]
+    OK --> L["Learn for next time<br/>recipe · API template · generated extractor<br/>· which tier worked for this site"]

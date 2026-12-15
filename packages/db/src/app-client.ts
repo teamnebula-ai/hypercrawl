@@ -20,9 +20,10 @@
  * is actually invoked.
  */
 
-import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { nodePgDrizzle } from "./orm.js";
 import { Pool } from "pg";
-import { sql } from "drizzle-orm";
+import { sql } from "./orm.js";
 import * as schema from "./schema";
 import type { Db } from "./client";
 import { pgTlsConfig } from "./tls";
@@ -48,7 +49,7 @@ function getAppDb(): NodePgDatabase<Schema> {
     throw new Error("APP_DATABASE_URL or DATABASE_URL environment variable is required");
   }
   _appPool = new Pool(pgTlsConfig(connStr));
-  _appDb = drizzle({ client: _appPool, schema });
+  _appDb = nodePgDrizzle()({ client: _appPool, schema });
   return _appDb;
 }
 

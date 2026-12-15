@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { analyze, loadLive, parseTasks, renderMarkdown, runCli } from "./analyze.js";
+import { analyze, loadLive, parseCompare, parseComparePairs, parseTasks, renderMarkdown, runCli } from "./analyze.js";
 import type { ArmName, ArmResult, ExpGold } from "./types.js";
 
 // 10 hosts x 2 pages, data task only (plus optional block).
@@ -250,6 +250,25 @@ describe("loadLive + runCli", () => {
   });
 });
 
+describe("runCli: holdout2", () => {
+  it("records holdout2 in the ledger when the gold lives under holdout2/", () => {
+    const root = mkdtempSync(join(tmpdir(), "an2-"));
+    const gold = mkGold({ holdout: true });
+    const live = join(root, "holdout2", "live");
+    mkdirSync(live, { recursive: true });
+    writeFileSync(join(live, "round-1.jsonl"), mkResults(gold).map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const goldPath = join(root, "holdout2", "gold.json");
+    writeFileSync(goldPath, JSON.stringify(gold));
+    const ledgerPath = join(root, "ledger.json");
+    const args = ["--gold", goldPath, "--live", live, "--out", join(root, "out"), "--holdout"];
+    expect(() => runCli(args, { env: {}, ledgerPath })).toThrow(/HYPERCRAWL_EXP_HOLDOUT/);
+    runCli(args, { env: { HYPERCRAWL_EXP_HOLDOUT: "1" }, ledgerPath, gitSha: "abc" });
+    const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0].holdout).toBe("holdout2");
+  });
+});
+
 describe("analyze: needle returned (secondary data metric)", () => {
   it("reports per-arm needle-returned rate over expect-success data tasks, majority of rounds", () => {
     const g = mkGold();
@@ -283,5 +302,268 @@ describe("analyze: task filter (Phase 5 dev finding: live block vs snapshot gold
   it("runCli accepts --tasks", () => {
     expect(parseTasks("read,data")).toEqual(["read", "data"]);
     expect(() => parseTasks("read,bogus")).toThrow();
+  });
+});
+
+describe("analyze: a fourth HyperCrawl arm (D-variant) and --compare", () => {
+  // D solves everything except the data task on hosts 0-2 (6 units); B solves everything.
+  function withD(gold: ExpGold[]): ArmResult[] {
+    const rows = mkResults(gold);
+    for (const g of gold) {
+      const hostIdx = Number(/host(\d+)/.exec(g.url)![1]);
+      for (const round of [1, 2, 3]) rows.push(res("D-variant", round, g, { solve: hostIdx >= 3, latencyMs: 70, browserSeconds: 3 }));
+    }
+    return rows;
+  }
+  const gold = mkGold();
+
+  it("summarises the D arm and lists it in per-task cells; default pair stays B vs A", () => {
+    const r = analyze(gold, withD(gold), { resamples: 300, seed: 1 });
+    expect(r.arms["D-variant"]!.rows).toBe(60);
+    expect(r.arms["D-variant"]!.browserSecondsTotal).toBe(180);
+    expect(r.perTask.data!.cells["D-variant"]!.rate).toBeCloseTo(14 / 20, 12);
+    expect(r.h1.x).toBe("A-main");
+    expect(r.h1.y).toBe("B-branch");
+    expect(r.needleReturned["D-variant"]!.n).toBe(20);
+    const md = renderMarkdown(r);
+    expect(md).toMatch(/\| D-variant \| 60 \|/); // latency table row
+    expect(md).toContain("| Group | Units | A-main | B-branch | C-readability | D-variant | B - A |");
+  });
+
+  it("compare option pairs any two arms for H1, H2, breakdowns and the descriptive C comparisons", () => {
+    const r = analyze(gold, withD(gold), { resamples: 300, seed: 1, compare: ["B-branch", "D-variant"] });
+    expect(r.h1.x).toBe("B-branch");
+    expect(r.h1.y).toBe("D-variant");
+    expect(r.h1.n).toBe(40);
+    expect(r.h1.diff).toBeCloseTo(-6 / 40, 12);
+    expect(r.h1.xOnly).toBe(6);
+    expect(r.h2.x).toBe("B-branch");
+    expect(r.h2.y).toBe("D-variant");
+    expect(r.perTask.data!.bVsA.diff).toBeCloseTo(-6 / 20, 12);
+    expect(r.comparisons.map((c) => `${c.x}->${c.y}`)).toEqual(["C-readability->D-variant", "C-readability->B-branch"]);
+    const md = renderMarkdown(r);
+    expect(md).toContain("## H1: D-variant vs B-branch");
+    expect(md).toContain("## H2: confident-wrong rate, D-variant vs B-branch");
+    expect(md).toContain("| D - B |");
+  });
+
+  it("default output has no D column or row when there are no D rows", () => {
+    const md = renderMarkdown(analyze(gold, mkResults(gold), { resamples: 200, seed: 1 }));
+    expect(md).not.toContain("D-variant");
+    expect(md).toContain("| Group | Units | A-main | B-branch | C-readability | B - A | 95% CI | Paired n |");
+    expect(md).toContain("## H1: B-branch vs A-main");
+  });
+
+  it("parseCompare validates two distinct known arms", () => {
+    expect(parseCompare("A-main,D-variant")).toEqual(["A-main", "D-variant"]);
+    expect(() => parseCompare("A-main")).toThrow(/two/);
+    expect(() => parseCompare("A-main,Z")).toThrow(/unknown arm/);
+    expect(() => parseCompare("A-main,A-main")).toThrow(/distinct/);
+  });
+
+  it("runCli accepts --compare and defaults to A-main,B-branch", () => {
+    const root = mkdtempSync(join(tmpdir(), "an-d-"));
+    const live = join(root, "live");
+    mkdirSync(live);
+    writeFileSync(join(live, "round-1.jsonl"), withD(gold).map((r) => JSON.stringify(r)).join("\n") + "\n");
+    writeFileSync(join(root, "gold.json"), JSON.stringify(gold));
+    const base = ["--gold", join(root, "gold.json"), "--live", live];
+    const def = runCli([...base, "--out", join(root, "o1")], { env: {}, ledgerPath: join(root, "l.json") });
+    expect([def.h1.x, def.h1.y]).toEqual(["A-main", "B-branch"]);
+    const cmp = runCli([...base, "--out", join(root, "o2"), "--compare", "A-main,D-variant"], { env: {}, ledgerPath: join(root, "l.json") });
+    expect([cmp.h1.x, cmp.h1.y]).toEqual(["A-main", "D-variant"]);
+    expect(readFileSync(join(root, "o2", "report.md"), "utf8")).toContain("## H1: D-variant vs A-main");
+    expect(() => runCli([...base, "--out", join(root, "o3"), "--compare", "A-main,nope"], { env: {}, ledgerPath: join(root, "l.json") })).toThrow(/unknown arm/);
+  });
+});
+
+describe("analyze: several --compare pairs answered by one holdout look", () => {
+  // Same fixture as the D-variant block: A fails hosts 0-4, B solves all, D fails hosts 0-2.
+  function withD(gold: ExpGold[]): ArmResult[] {
+    const rows = mkResults(gold);
+    for (const g of gold) {
+      const hostIdx = Number(/host(\d+)/.exec(g.url)![1]);
+      for (const round of [1, 2, 3]) rows.push(res("D-variant", round, g, { solve: hostIdx >= 3, latencyMs: 70, browserSeconds: 3 }));
+    }
+    return rows;
+  }
+  const gold = mkGold();
+  const PAIRS = "A-main,B-branch;A-main,D-variant;D-variant,B-branch";
+  const pairs: [ArmName, ArmName][] = [
+    ["A-main", "B-branch"],
+    ["A-main", "D-variant"],
+    ["D-variant", "B-branch"],
+  ];
+
+  it("parseComparePairs reads ;-separated pairs and rejects bad ones", () => {
+    expect(parseComparePairs(PAIRS)).toEqual(pairs);
+    expect(parseComparePairs("A-main,D-variant")).toEqual([["A-main", "D-variant"]]);
+    expect(() => parseComparePairs("A-main,B-branch;A-main")).toThrow(/two/);
+    expect(() => parseComparePairs("A-main,B-branch;A-main,Z")).toThrow(/unknown arm/);
+    expect(() => parseComparePairs("A-main,B-branch;D-variant,D-variant")).toThrow(/distinct/);
+    expect(() => parseComparePairs("A-main,B-branch;A-main,B-branch")).toThrow(/duplicate/);
+    expect(() => parseComparePairs("A-main,B-branch;")).toThrow(/empty/);
+    expect(() => parseComparePairs("")).toThrow(/empty/);
+  });
+
+  it("each pair gets H1/H2 and per-task/per-stratum differences equal to a single-pair run", () => {
+    const multi = analyze(gold, withD(gold), { resamples: 300, seed: 1, compare: pairs });
+    expect(multi.pairs).toHaveLength(3);
+    for (const [i, p] of pairs.entries()) {
+      const single = analyze(gold, withD(gold), { resamples: 300, seed: 1, compare: p });
+      const got = multi.pairs![i]!;
+      expect([got.x, got.y]).toEqual(p);
+      for (const k of ["n", "diff", "ci", "bOnly", "xOnly", "mcnemarP", "verdict", "shipRuleLowerBoundOk"] as const) expect(got.h1[k]).toEqual(single.h1[k]);
+      for (const k of ["n", "diff", "ci", "nonInferior"] as const) expect(got.h2[k]).toEqual(single.h2[k]);
+      expect(got.perTask.data).toEqual(single.perTask.data!.bVsA);
+      expect(got.perStratum.article).toEqual(single.perStratum.article!.bVsA);
+      expect(got.perStratum.product).toEqual(single.perStratum.product!.bVsA);
+    }
+    // The first pair stays the headline h1/h2 and bVsA.
+    expect([multi.h1.x, multi.h1.y]).toEqual(["A-main", "B-branch"]);
+    expect(multi.perTask.data!.bVsA).toEqual(multi.pairs![0]!.perTask.data);
+    // Holm runs over every pair's H1 plus the descriptive comparisons.
+    for (const p of multi.pairs!) expect(p.h1.mcnemarHolmP).toBeGreaterThanOrEqual(p.h1.mcnemarP);
+  });
+
+  it("the report has an H1/H2 section per pair and difference columns per pair", () => {
+    const md = renderMarkdown(analyze(gold, withD(gold), { resamples: 300, seed: 1, compare: pairs }));
+    for (const h of ["## H1: B-branch vs A-main", "## H1: D-variant vs A-main", "## H1: B-branch vs D-variant"]) expect(md).toContain(h);
+    for (const h of ["## H2: confident-wrong rate, B-branch vs A-main", "## H2: confident-wrong rate, D-variant vs A-main", "## H2: confident-wrong rate, B-branch vs D-variant"]) expect(md).toContain(h);
+    expect(md).toContain("| Group | Units | A-main | B-branch | C-readability | D-variant | B - A | 95% CI | Paired n | D - A | 95% CI | Paired n | B - D | 95% CI | Paired n |");
+    expect(md.match(/### Per task \(directional\)/g)).toHaveLength(1);
+    expect(md.match(/### Per stratum \(directional\)/g)).toHaveLength(1);
+  });
+
+  it("a single pair (default or given) leaves report.json and report.md byte-identical", () => {
+    const root = mkdtempSync(join(tmpdir(), "an-m-"));
+    const live = join(root, "live");
+    mkdirSync(live);
+    writeFileSync(join(live, "round-1.jsonl"), mkResults(gold).map((r) => JSON.stringify(r)).join("\n") + "\n");
+    writeFileSync(join(root, "gold.json"), JSON.stringify(gold));
+    const base = ["--gold", join(root, "gold.json"), "--live", live];
+    runCli([...base, "--out", join(root, "o1")], { env: {}, ledgerPath: join(root, "l.json") });
+    runCli([...base, "--out", join(root, "o2"), "--compare", "A-main,B-branch"], { env: {}, ledgerPath: join(root, "l.json") });
+    const golden = readFileSync(new URL("./fixtures/analyze-default.golden.md", import.meta.url), "utf8");
+    expect(readFileSync(join(root, "o1", "report.md"), "utf8")).toBe(golden);
+    expect(readFileSync(join(root, "o2", "report.md"), "utf8")).toBe(golden);
+    const j1 = readFileSync(join(root, "o1", "report.json"), "utf8");
+    expect(readFileSync(join(root, "o2", "report.json"), "utf8")).toBe(j1);
+    expect(JSON.parse(j1).pairs).toBeUndefined();
+  });
+
+  function holdoutSetup() {
+    const root = mkdtempSync(join(tmpdir(), "an-mh-"));
+    const hg = mkGold({ holdout: true });
+    const live = join(root, "live");
+    mkdirSync(live);
+    writeFileSync(join(live, "round-1.jsonl"), withD(hg).map((r) => JSON.stringify(r)).join("\n") + "\n");
+    writeFileSync(join(root, "gold.json"), JSON.stringify(hg));
+    return { root, base: ["--gold", join(root, "gold.json"), "--live", live, "--out", join(root, "out"), "--holdout"], ledgerPath: join(root, "ledger.json") };
+  }
+
+  it("one --holdout invocation with several pairs writes one ledger entry and one report", () => {
+    const s = holdoutSetup();
+    const r = runCli([...s.base, "--compare", PAIRS], { env: { HYPERCRAWL_EXP_HOLDOUT: "1" }, ledgerPath: s.ledgerPath, gitSha: "abc" });
+    expect(JSON.parse(readFileSync(s.ledgerPath, "utf8"))).toHaveLength(1);
+    expect(r.pairs!.map((p) => `${p.x},${p.y}`)).toEqual(PAIRS.split(";"));
+    const json = JSON.parse(readFileSync(join(s.root, "out", "report.json"), "utf8"));
+    expect(json.pairs).toHaveLength(3);
+  });
+
+  it("a repeated --compare flag adds pairs", () => {
+    const s = holdoutSetup();
+    const r = runCli([...s.base, "--compare", "A-main,B-branch", "--compare", "A-main,D-variant;D-variant,B-branch"], {
+      env: { HYPERCRAWL_EXP_HOLDOUT: "1" },
+      ledgerPath: s.ledgerPath,
+      gitSha: "abc",
+    });
+    expect(r.pairs!.map((p) => `${p.x},${p.y}`)).toEqual(PAIRS.split(";"));
+    expect(JSON.parse(readFileSync(s.ledgerPath, "utf8"))).toHaveLength(1);
+  });
+
+  it("bad pairs are rejected before any ledger write", () => {
+    for (const bad of ["A-main,B-branch;A-main,nope", "A-main,B-branch;A-main,B-branch", "A-main,B-branch;B-branch,B-branch", "A-main,B-branch;"]) {
+      const s = holdoutSetup();
+      expect(() => runCli([...s.base, "--compare", bad], { env: { HYPERCRAWL_EXP_HOLDOUT: "1" }, ledgerPath: s.ledgerPath, gitSha: "abc" })).toThrow();
+      expect(existsSync(s.ledgerPath)).toBe(false);
+      expect(existsSync(join(s.root, "out"))).toBe(false);
+    }
+    const s = holdoutSetup();
+    expect(() => runCli([...s.base, "--compare"], { env: { HYPERCRAWL_EXP_HOLDOUT: "1" }, ledgerPath: s.ledgerPath, gitSha: "abc" })).toThrow();
+    expect(existsSync(s.ledgerPath)).toBe(false);
+  });
+});
+
+describe("analyze: browser-readable block scoring (secondary, Phase 9 V1)", () => {
+  const REAL = [
+    "# A real page",
+    "",
+    "This page has a heading and several sentences of ordinary text, the kind a browser shows once a page has loaded properly.",
+    "It talks about products, opening hours and delivery options, and it links to other sections of the same site for more.",
+    "Nothing here asks the reader to prove they are a person, and nothing here is an error message or a denial of access.",
+  ].join("\n");
+  const CHALLENGE = "# Just a moment...\n\nChecking your browser before accessing the site.";
+
+  // Hosts 0-4: gold says blocked (a plain-client capture). B says open and returns real text on
+  // hosts 0-3, challenge text on host 4. A says blocked everywhere it is blocked.
+  function setup() {
+    const gold = mkGold().map((g) => (Number(/host(\d+)/.exec(g.url)![1]) < 5 ? { ...g, block: { blocked: true } } : g));
+    const rows: ArmResult[] = [];
+    for (const g of gold) {
+      const h = Number(/host(\d+)/.exec(g.url)![1]);
+      for (const round of [1, 2, 3]) {
+        rows.push(res("A-main", round, g, { blocked: h < 5 }));
+        rows.push(res("B-branch", round, g, { blocked: false, markdown: h < 4 ? REAL : h === 4 ? CHALLENGE : REAL }));
+      }
+    }
+    return { gold, rows };
+  }
+
+  it("without the option the report has no secondary section and is unchanged", () => {
+    const { gold, rows } = setup();
+    const r = analyze(gold, rows, { resamples: 200 });
+    expect(r).not.toHaveProperty("secondary");
+    expect(renderMarkdown(r)).not.toMatch(/browser-readable/i);
+  });
+
+  it("with the option the primary report is unchanged and the secondary is added", () => {
+    const { gold, rows } = setup();
+    const primary = analyze(gold, rows, { resamples: 200 });
+    const both = analyze(gold, rows, { resamples: 200, blockScoring: "browser-readable" });
+    const { secondary, ...rest } = both;
+    expect(rest).toEqual(primary);
+    expect(secondary!.blockScoring).toBe("browser-readable");
+    // Primary: B wrong on the 10 gold-blocked block units. Secondary: right on the 8 with real text.
+    expect(primary.arms["B-branch"]!.perTask.block).toMatchObject({ n: 20, solved: 10 });
+    expect(secondary!.arms["B-branch"]!.perTask.block).toMatchObject({ n: 20, solved: 18 });
+    expect(secondary!.arms["B-branch"]!.confidentWrong.units).toBe(2);
+    expect(secondary!.arms["A-main"]!.perTask.block).toEqual(primary.arms["A-main"]!.perTask.block);
+    expect(secondary!.rescored["B-branch"]).toEqual({ toCorrect: 8, challengeText: 2 });
+  });
+
+  it("markdown shows both scorings, primary first, each labelled", () => {
+    const { gold, rows } = setup();
+    const md = renderMarkdown(analyze(gold, rows, { resamples: 200, blockScoring: "browser-readable" }));
+    const p = md.indexOf("Primary scoring");
+    const s = md.indexOf("## Secondary scoring: browser-readable block rule");
+    expect(p).toBeGreaterThanOrEqual(0);
+    expect(s).toBeGreaterThan(p);
+    expect(md.slice(s)).toMatch(/\| B-branch \| .*\| .*\|/);
+  });
+
+  it("runCli: --block-scoring browser-readable writes both; an unknown rule is refused", () => {
+    const root = mkdtempSync(join(tmpdir(), "an-br-"));
+    const { gold, rows } = setup();
+    const live = join(root, "live");
+    mkdirSync(live);
+    writeFileSync(join(live, "round-1.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    writeFileSync(join(root, "gold.json"), JSON.stringify(gold));
+    const base = ["--gold", join(root, "gold.json"), "--live", live, "--out", join(root, "out")];
+    runCli([...base, "--block-scoring", "browser-readable"], { env: {} });
+    const json = JSON.parse(readFileSync(join(root, "out", "report.json"), "utf8"));
+    expect(json.secondary.blockScoring).toBe("browser-readable");
+    expect(readFileSync(join(root, "out", "report.md"), "utf8")).toContain("Secondary scoring");
+    expect(() => runCli([...base, "--block-scoring", "lenient"], { env: {} })).toThrow(/block-scoring/);
   });
 });

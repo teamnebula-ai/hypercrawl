@@ -16,7 +16,14 @@ import {
   kindFromUrl,
   sniffDocument,
 } from "@hypercrawl/core/documents";
-import { marked } from "marked";
+import type { marked as Marked } from "marked";
+
+// marked is loaded with the first markdown response, not at import (start-up cost).
+let markedMod: typeof Marked | undefined;
+async function loadMarked(): Promise<typeof Marked> {
+  markedMod ??= (await import("marked")).marked;
+  return markedMod;
+}
 
 /**
  * Anonymous research must never dial private, metadata, or special-use addresses.
@@ -126,10 +133,14 @@ function readText(url: URL, signal: AbortSignal): Promise<TextResponse> {
           documentText(url, Buffer.concat(chunks)).then((text) => resolve({ status, text }), reject);
           return;
         }
-        try {
-          const text = Buffer.concat(chunks).toString("utf8");
-          resolve({ status, text: /^text\/markdown\b/i.test(type) ? marked.parse(text, { async: false }) : text });
-        } catch (error) { reject(error); }
+        const text = Buffer.concat(chunks).toString("utf8");
+        if (!/^text\/markdown\b/i.test(type)) {
+          resolve({ status, text });
+          return;
+        }
+        loadMarked()
+          .then((marked) => marked.parse(text, { async: false }))
+          .then((html) => resolve({ status, text: html }), reject);
       });
     });
     req.on("error", reject);

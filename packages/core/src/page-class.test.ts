@@ -189,6 +189,26 @@ describe("classifyPage: soft-404 and empty", () => {
     expect(looksSoft404("<title>lost &amp; found | acme</title>")).toBe(false);
   });
 
+  it("looksSoft404 reads a not-found h1 on a page whose title is only the site name", () => {
+    const shell = (h1: string): string =>
+      `<html><head><title>Acme US</title></head><body><nav><a href="/">Shop</a></nav>` +
+      `<main><p>Oops!</p><h1 class="title" id="not-found-title">${h1}</h1><p>The page you want is hiding. Try again.</p></main></body></html>`;
+    for (const h of ["Page not found", "Page Not Found.", "404", "404 - Page not found", "Error 404", "Oops! Page not found", "Sorry, this page could not be found", "This page doesn't exist", "Not found"]) {
+      expect(looksSoft404(shell(h).toLowerCase()), h).toBe(true);
+    }
+    expect(classifyPage(shell("Page not found"), 200).class).toBe("soft-404");
+  });
+
+  it("looksSoft404 ignores h1s that only mention not-found words", () => {
+    const shell = (h1: string, rest = ""): string =>
+      `<html><head><title>Acme</title></head><body><main><h1>${h1}</h1>${rest}<p>Body text.</p></main></body></html>`;
+    for (const h of ["Lost and Found", "Page Not Found: a short history of the 404", "Found: the missing page of the novel", "404 Club Membership", "Not Found Records - New Releases", "Model 4040 page"]) {
+      expect(looksSoft404(shell(h).toLowerCase()), h).toBe(false);
+    }
+    // Only the page's first h1 counts: a later h1 in a help widget is not the page.
+    expect(looksSoft404(shell("Acme Widget Pro", "<aside><h1>Page not found?</h1></aside>").toLowerCase())).toBe(false);
+  });
+
   it("a 404 status whose body is a rich article is still content (custom error page with real prose)", () => {
     expect(classifyPage(article, 404).class).toBe("content");
   });

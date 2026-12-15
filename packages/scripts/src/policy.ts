@@ -41,6 +41,14 @@ export interface ActionPolicy {
    * transaction instead. Only a successful claim counts as an action.
    */
   admit?(ctx: ActionPolicyContext, req: ClaimRequest, claim: () => Promise<ClaimResult>): Promise<ActionAdmission>;
+  /**
+   * Optional, with admit: the runtime released the claim `admit` made for `req`, because the
+   * run failed before anything irreversible was pressed (a pacing refusal, a target that would
+   * not take the press). The action never happened, so it must stop counting toward caps. A
+   * policy whose history is the receipts table needs nothing here (the release deletes the row).
+   * Never called once an irreversible step may have run: that action keeps counting.
+   */
+  release?(req: ClaimRequest): Promise<void>;
 }
 
 export const allowAllPolicy: ActionPolicy = {

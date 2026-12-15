@@ -7,7 +7,7 @@
  */
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { createStdioServer, enginesStatus, llmStartupNotice, VERSION } from "./server.js";
+import { createStdioServer, enginesStatusOffThread, llmStartupNotice, VERSION, type EngineStatus } from "./server.js";
 
 /** One-line install fix per engine, surfaced when its Chromium is missing. */
 const ENGINE_FIX: Record<string, string> = {
@@ -15,12 +15,13 @@ const ENGINE_FIX: Record<string, string> = {
   puppeteer: "npx puppeteer browsers install chrome",
 };
 
-async function main(): Promise<void> {
-  // Browser-driven tools (agent, crawl, generate, extract) require a Chromium for
-  // the engine they run on. The default engine is Playwright; Puppeteer is opt-in
-  // (backend: "puppeteer"). Warn — but still start — so non-browser tools work and
-  // the user gets the one-line fix for whichever engine isn't installed.
-  const engines = enginesStatus();
+/**
+ * Browser-driven tools (agent, crawl, generate, extract) require a Chromium for
+ * the engine they run on. The default engine is Playwright; Puppeteer is opt-in
+ * (backend: "puppeteer"). Warn — but still start — so non-browser tools work and
+ * the user gets the one-line fix for whichever engine isn't installed.
+ */
+function warnMissingEngines(engines: EngineStatus[]): void {
   for (const e of engines) {
     if (e.installed) continue;
     // Playwright is the default path — phrase its warning as the original did so the
@@ -34,6 +35,9 @@ async function main(): Promise<void> {
         `  Fix once with:  ${ENGINE_FIX[e.engine]}`,
     );
   }
+}
+
+async function main(): Promise<void> {
   // The agent and generate tools are opt-in (HYPERCRAWL_LLM=1); say so once when it matters.
   const llmNotice = llmStartupNotice(process.env);
   if (llmNotice) console.error(llmNotice);
@@ -42,6 +46,8 @@ async function main(): Promise<void> {
   await server.connect(new StdioServerTransport());
   // Diagnostics go to stderr; stdout is the JSON-RPC channel.
   console.error(`hypercrawl-mcp ${VERSION} ready (stdio).`);
+  // The install check loads playwright, so it runs off the main thread after start-up.
+  void enginesStatusOffThread().then(warnMissingEngines, () => {});
 }
 
 main().catch((err) => {

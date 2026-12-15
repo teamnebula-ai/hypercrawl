@@ -16,6 +16,11 @@
  *            HYPERCRAWL_HUMANIZE=off and =auto. agent-browser: a fixed role/name plan.
  * bot:       sannysoft, CreepJS, BrowserScan, Pixelscan, once per system, headless defaults.
  * resources: fresh start to first output and peak RSS, a loopback page, repeated.
+ * snapreads: (opt-in, HYPERCRAWL_SNAPSHOT=1) HyperCrawl hypercrawl_read format=snapshot
+ *            and markdown on one server, plus agent-browser read and snapshot -i, on the
+ *            same pages (--pages <read-pages.json> to reuse a page list), rotating order.
+ * refactions:(opt-in) the 15 h2h action tasks with ref steps (hypercrawl_act observe/step)
+ *            under abActionSpec's fixed role/name plan, HYPERCRAWL_HUMANIZE=off and =auto.
  *
  * Raw rows: <out>/*.jsonl; report: <out>/report.md (regenerated from every file present).
  */
@@ -34,6 +39,7 @@ import { RecordingSession, openToolSession, type ToolSession } from "../h2h/sess
 import { actionTasks } from "../h2h/tasks.js";
 import type { ExpGold } from "../types.js";
 import { runAbAction } from "./actions.js";
+import { parseSnapshotRead, runRefAction } from "./ref-actions.js";
 import { scoreBotProbe, type BotProbeRaw, type BotSummary, type ProbePage } from "./bot-score.js";
 import { needleReturned, readKeysHit } from "./metrics.js";
 import { renderAbReport, type ActionRow, type ReadRow, type ReadSystem, type ResourceRow } from "./report.js";
@@ -204,6 +210,138 @@ async function runActions(a: AbArgs): Promise<void> {
       }
       appendFileSync(file, JSON.stringify(row) + "\n");
       log(`${sys} ${task.id}: ${row.success ? "OK" : "FAIL"} ${Math.round(row.ms)}ms ${row.commands} cmds ${row.tokens} tok (${row.why})${row.error ? ` [${row.error.slice(0, 100)}]` : ""}`);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ snapshot reads (opt-in)
+
+const SNAP_UNITS = ["hc-markdown", "hc-snapshot", "ab"] as const;
+
+async function runSnapReads(a: AbArgs): Promise<void> {
+  const file = join(a.out, "reads.jsonl");
+  const done = new Set(readJsonl<ReadRow>(file).map((r) => `${r.system}\u0000${r.form}\u0000${r.pageId}`));
+  const gold = loadGold(a.gold);
+  let pages: ExpGold[];
+  if (a.pages) {
+    const byId = new Map(gold.map((g) => [g.pageId, g]));
+    pages = (JSON.parse(readFileSync(a.pages, "utf8")) as Array<{ pageId: string }>).flatMap((p) => (byId.has(p.pageId) ? [byId.get(p.pageId)!] : []));
+  } else {
+    pages = selectAbReadPages(gold, browserRoutedFromH2h(readJsonl(a.h2h)), { n: a.n });
+  }
+  if (a.limit) pages = pages.slice(0, a.limit);
+  writeFileSync(join(a.out, "read-pages.json"), JSON.stringify(pages.map((p) => ({ pageId: p.pageId, url: p.url, stratum: p.stratum })), null, 1));
+  log(`snapreads: ${pages.length} pages`);
+  const hc = await openToolSession({ root: ROOT, dbUrl: a.db, fixture: false, extraEnv: { HYPERCRAWL_SNAPSHOT: "1" } });
+  const ab = abSession(a.bin, `absnap${tag}`, 90_000);
+  const cold = new Set<string>(["hypercrawl\u0000markdown", "hypercrawl\u0000snapshot", "agent-browser"]);
+  const hostOf = (u: string) => new URL(u).hostname;
+  try {
+    for (let i = 0; i < pages.length; i++) {
+      const g = pages[i]!;
+      const order = SNAP_UNITS.map((_, k) => SNAP_UNITS[(k + i) % SNAP_UNITS.length]!);
+      const first: ReadSystem = order[0] === "ab" ? "agent-browser" : "hypercrawl";
+      const base = { pageId: g.pageId, host: hostOf(g.url), stratum: g.stratum, first };
+      const hcRead = async (form: "markdown" | "snapshot") => {
+        if (done.has(`hypercrawl\u0000${form}\u0000${g.pageId}`)) return;
+        const t0 = performance.now();
+        let r: { isError: boolean; text: string };
+        try {
+          r = await hc.call("hypercrawl_read", { url: g.url, fetchFirst: false, ...(form === "snapshot" ? { format: "snapshot" } : {}) }, 120_000);
+        } catch (e) {
+          r = { isError: true, text: e instanceof Error ? e.message : String(e) };
+        }
+        const ms = performance.now() - t0;
+        let out: string | null;
+        let error: string | undefined;
+        if (form === "markdown") {
+          const p = parseCrawlResult(r);
+          out = p.markdown;
+          if (out === null) error = (p.error ?? "no markdown").slice(0, 300);
+        } else {
+          const p = parseSnapshotRead(r);
+          out = p.text;
+          error = p.error;
+        }
+        const key = `hypercrawl\u0000${form}`;
+        const row: ReadRow = {
+          ...base, system: "hypercrawl", form, cold: cold.delete(key), ms, chars: out?.length ?? 0, tokens: approxTokens(out?.length ?? 0),
+          needle: needleReturned(g, out), keys: readKeysHit(g, out), ...(out === null ? { error: error ?? "no output" } : {}),
+        };
+        appendFileSync(file, JSON.stringify(row) + "\n");
+        log(`  hc ${form} ${g.pageId} ${Math.round(ms)}ms ${row.chars}c needle=${row.needle} keys=${row.keys}${row.error ? ` ERR ${row.error.slice(0, 80)}` : ""}`);
+      };
+      const abRead = async () => {
+        if (done.has(`agent-browser\u0000read\u0000${g.pageId}`)) return;
+        const t0 = performance.now();
+        const open = await ab.run(["open", g.url]);
+        const openMs = performance.now() - t0;
+        const isCold = cold.delete("agent-browser");
+        for (const f of AB_FORMS.filter((x) => x.form === "read" || x.form === "snapshot-i")) {
+          const t1 = performance.now();
+          const r = open.ok ? await ab.run(f.args) : { ok: false, out: open.out };
+          const out = r.ok ? r.out : null;
+          const row: ReadRow = {
+            ...base, system: "agent-browser", form: f.form, cold: isCold, ms: openMs + performance.now() - t1, openMs, chars: out?.length ?? 0, tokens: approxTokens(out?.length ?? 0),
+            needle: needleReturned(g, out), keys: readKeysHit(g, out), ...(out === null ? { error: `${open.ok ? f.args.join(" ") : "open"}: ${r.out.trim().slice(0, 240)}` } : {}),
+          };
+          appendFileSync(file, JSON.stringify(row) + "\n");
+        }
+        log(`  ab ${g.pageId} open ${Math.round(openMs)}ms ${open.ok ? "" : `ERR ${open.out.trim().slice(0, 80)}`}`);
+      };
+      log(`[${i + 1}/${pages.length}] ${g.pageId} (${order.join(" > ")})`);
+      for (const u of order) {
+        if (u === "hc-markdown") await hcRead("markdown");
+        else if (u === "hc-snapshot") await hcRead("snapshot");
+        else await abRead();
+      }
+    }
+  } finally {
+    await ab.close();
+    startedSessions.delete(ab.session);
+    await hc.close();
+  }
+}
+
+// ------------------------------------------------------------------ ref-step actions (opt-in)
+
+async function runRefActions(a: AbArgs): Promise<void> {
+  const file = join(a.out, "actions.jsonl");
+  const done = new Set(readJsonl<ActionRow>(file).map((r) => `${r.system}\u0000${r.taskId}`));
+  const tasks = a.limit ? actionTasks().slice(0, a.limit) : actionTasks();
+  const systems = ["hypercrawl-ref-off", "hypercrawl-ref-auto"] as const;
+  for (let ti = 0; ti < tasks.length; ti++) {
+    const task = tasks[ti]!;
+    const order = ti % 2 === 0 ? systems : [...systems].reverse();
+    for (const sys of order) {
+      if (done.has(`${sys}\u0000${task.id}`)) continue;
+      const env = await actionEnv(task, `rf-${tag}-${sys}`);
+      let row: ActionRow;
+      try {
+        // As for agent-browser: no authoring step, the redesign (or sign-out) is in place first.
+        await env.afterCall?.({ tool: "hypercrawl_act", args: { action: "script", author: true }, isError: false, text: "", ms: 0 });
+        const inner = await openToolSession({
+          root: ROOT, dbUrl: a.db, fixture: true,
+          extraEnv: { HYPERCRAWL_SNAPSHOT: "1", HYPERCRAWL_HUMANIZE: sys === "hypercrawl-ref-off" ? "off" : "auto" },
+        });
+        let o;
+        const t0 = performance.now();
+        try {
+          o = await runRefAction(task, env.given, inner, { timeoutMs: 60_000 });
+        } finally {
+          await inner.close();
+        }
+        const ms = performance.now() - t0;
+        const g = gradeAction(task, env.truth(), o.claim);
+        row = {
+          system: sys, taskId: task.id, success: g.success, ms, commands: o.calls, tokens: approxTokens(o.outputChars), why: g.why,
+          steps: o.steps, confirmations: o.confirmations, ...(o.error ? { error: o.error.slice(0, 300) } : {}),
+        } as ActionRow;
+      } finally {
+        await env.close();
+      }
+      appendFileSync(file, JSON.stringify(row) + "\n");
+      log(`${sys} ${task.id}: ${row.success ? "OK" : "FAIL"} ${Math.round(row.ms)}ms ${row.commands} calls ${row.tokens} tok (${row.why})${row.error ? ` [${row.error.slice(0, 100)}]` : ""}`);
     }
   }
 }
@@ -401,6 +539,8 @@ async function main(): Promise<void> {
     if (a.sections.includes("actions")) await runActions(a);
     if (a.sections.includes("bot")) await runBot(a);
     if (a.sections.includes("reads")) await runReads(a);
+    if (a.sections.includes("refactions")) await runRefActions(a);
+    if (a.sections.includes("snapreads")) await runSnapReads(a);
   } finally {
     await closeAllAb(a.bin);
     writeReport(a);

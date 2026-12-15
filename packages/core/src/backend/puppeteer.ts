@@ -15,8 +15,6 @@ import { assertNoLinkedInStorageState } from "../linkedin-session.js";
  * surfaces onto Puppeteer's APIs, including methods absent from modern Puppeteer.
  */
 
-import puppeteerExtra from "puppeteer-extra";
-import StealthPlugin from "puppeteer-extra-plugin-stealth";
 import type { Browser, Page, CookieParam, Viewport } from "puppeteer";
 import { serverBrowserArgs, type StorageState } from "../browser.js";
 import {
@@ -54,9 +52,25 @@ export const PUPPETEER_REPLACED_EVASIONS: readonly string[] = [
   "navigator.languages",
   "navigator.hardwareConcurrency",
 ];
-const stealthPlugin = StealthPlugin();
-for (const evasion of PUPPETEER_REPLACED_EVASIONS) stealthPlugin.enabledEvasions?.delete(evasion);
-const stealthPuppeteer = puppeteerExtra.use(stealthPlugin);
+// puppeteer-extra and its stealth plugin are loaded on the first stealth launch, not at
+// import: they cost ~100 ms and most processes (the MCP server at start-up) never launch one.
+type StealthLauncher = ReturnType<(typeof import("puppeteer-extra"))["default"]["use"]>;
+let stealthPuppeteer: Promise<StealthLauncher> | undefined;
+function loadStealthPuppeteer(): Promise<StealthLauncher> {
+  stealthPuppeteer ??= (async () => {
+    const [{ default: puppeteerExtra }, { default: StealthPlugin }] = await Promise.all([
+      import("puppeteer-extra"),
+      import("puppeteer-extra-plugin-stealth"),
+    ]);
+    const stealthPlugin = StealthPlugin();
+    for (const evasion of PUPPETEER_REPLACED_EVASIONS) stealthPlugin.enabledEvasions?.delete(evasion);
+    return puppeteerExtra.use(stealthPlugin);
+  })().catch((err: unknown) => {
+    stealthPuppeteer = undefined;
+    throw err;
+  });
+  return stealthPuppeteer;
+}
 // The plain runtime (no stealth plugin) for the stealth:false path. Imported lazily so we
 // only pull it in when a job opts out of stealth.
 type PuppeteerModule = typeof import("puppeteer");
@@ -266,9 +280,9 @@ export class PuppeteerBackend implements BrowserBackend {
     // server (HYPERCRAWL_BROWSER_NOSANDBOX), merged with caller launchArgs + the proxy arg.
     const args = serverBrowserArgs(process.env, [...(spec.launchArgs ?? []), ...proxyArgs]);
 
-    // stealth-on uses puppeteer-extra (plugin registered at module load); stealth-off uses
+    // stealth-on uses puppeteer-extra (plugin registered on first use); stealth-off uses
     // the bare puppeteer module so the plugin's evasions are not applied.
-    const launcher = stealth ? stealthPuppeteer : ((await import("puppeteer")).default as PuppeteerModule["default"]);
+    const launcher = stealth ? await loadStealthPuppeteer() : ((await import("puppeteer")).default as PuppeteerModule["default"]);
     const browser = (await launcher.launch({ headless, args })) as Browser;
 
     try {

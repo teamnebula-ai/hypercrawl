@@ -6,7 +6,7 @@ HyperCrawl is configured with environment variables. All are optional. Variables
 secret are never printed by `hypercrawl doctor` (it shows only set/unset and length).
 Run `hypercrawl doctor` to validate the current environment.
 
-195 variables in 20 groups.
+197 variables in 20 groups.
 
 ## Core
 
@@ -24,6 +24,7 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_UPLOAD_ROOT` |  |  | Absolute directory the agent may upload files from. Unset disables uploads. |
 | `HYPERCRAWL_TOOLSETS` | `verbs` |  | Comma-separated MCP toolsets to register; `all` registers every tool. Default is the 8 verbs (hypercrawl_read/data/act/find/session/watch/runs/status); set `legacy` (or `core`, `crawl`, ...) to get the pre-Phase 7 tool names back. |
 | `HYPERCRAWL_EVALUATE` | `0` |  | Enable the arbitrary-JavaScript evaluate browser tool. Keep off on shared servers. |
+| `HYPERCRAWL_SNAPSHOT` | `0` |  | Experimental, opt-in: hypercrawl_read format=snapshot (a compact accessibility tree with @refs) and hypercrawl_act action=observe / action=step (one ref-based step at a time in an open browser session, irreversible steps need confirm:true). Off: tool schemas and behaviour are unchanged. |
 | `HYPERCRAWL_EVENT_RING` | `500` |  | Per-tenant event and session-notice ring size. |
 | `HYPERCRAWL_RUNS_ENABLED` | `0` |  | Start background run workers in `serve` (needs DATABASE_URL and APP_DATABASE_URL). |
 | `HYPERCRAWL_ACQUIRE_MAX_USD` | `0.5` |  | Default per-acquire spend cap in USD when the caller sets none. `Infinity` disables the cap. |
@@ -124,6 +125,7 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_BROWSER_PROXY_SESSION` |  |  | Sticky proxy session id for the persistent browser (required with HYPERCRAWL_BROWSER_PROXY). |
 | `HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS` | `24` |  | Age after which stale browser temp directories are removed. |
 | `HYPERCRAWL_HUMANIZE` | `auto` |  | Human pacing on browser drivers built with createActDriver. auto (default) picks per action: fast for anonymous reading, navigation, clicks, scrolls and typing; careful for account-bound pages and commit actions (submit, post, apply, a confirmed script); safe on HYPERCRAWL_HUMANIZE_FULL_HOSTS, on account-bound pages of HYPERCRAWL_HUMANIZE_SAFE_HOSTS, and on any host where this session saw a challenge, a 429, a pacing refusal or an action that failed to verify (sticky for the session). Hard overrides: off or fast (no pacing), light or careful (curved mouse paths to a random point, varied fast typing, short think and dwell; about 0.3 s per click), full or safe (literature-prior think time, read dwell and typing; about 2 s per action). 0 = off and 1 = light for back-compat. Plain createDriver drivers and read paths are never paced. |
+| `HYPERCRAWL_HUMANIZE_ESCALATION` | `sticky` |  | Under HYPERCRAWL_HUMANIZE=auto: how friction on a host changes its pacing. sticky (default) paces the host safe for the rest of the session after the first incident. stepwise raises the host one level per incident (fast, then careful, then safe), never below what the host and page already require (account-bound, HYPERCRAWL_HUMANIZE_SAFE_HOSTS, HYPERCRAWL_HUMANIZE_FULL_HOSTS, commit actions); it does not step back down. |
 | `HYPERCRAWL_HUMANIZE_FULL_HOSTS` |  |  | Host suffixes (comma-separated) whose actions use the full (safe) humanize profile whatever HYPERCRAWL_HUMANIZE says, unless it is off. Empty by default. |
 | `HYPERCRAWL_HUMANIZE_SAFE_HOSTS` | `linkedin.com,x.com,twitter.com,reddit.com,facebook.com,instagram.com,tiktok.com` |  | Under HYPERCRAWL_HUMANIZE=auto: host suffixes (comma-separated) whose account-bound pages (an account key or a saved session) use the full (safe) profile. Anonymous pages on these hosts stay fast. none clears the list. |
 | `HYPERCRAWL_HUMAN_TYPO_RATE` | `0.01` |  | Per-letter chance of a typo that is then erased with Backspace while humanized typing (full profile; light never makes typos). |

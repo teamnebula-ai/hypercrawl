@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio";
+import { cheerioLoad } from "./lazy-deps.js";
 import { isLinkedInPeopleSearchUrl, normalizeLinkedInReadUrl, type LinkedInPerson } from "./protocol.js";
 
 const PROFILE_PATH = /^\/in\/[\w%-]+\/?$/;
@@ -23,7 +23,7 @@ function profileUrl(href: string | undefined): string | null {
  * Missing fields stay empty rather than being guessed from neighbouring text.
  */
 export function extractLinkedInPeople(html: string): LinkedInPerson[] {
-  const $ = cheerio.load(html);
+  const $ = cheerioLoad(html);
   const people: LinkedInPerson[] = [];
   const seen = new Set<string>();
   $('[role="listitem"]').each((_, item) => {
@@ -65,7 +65,7 @@ export function extractLinkedInPeople(html: string): LinkedInPerson[] {
  * profile hides its list.
  */
 export function extractLinkedInConnectionsUrl(html: string): string | null {
-  const $ = cheerio.load(html);
+  const $ = cheerioLoad(html);
   for (const a of $("a[href]").toArray()) {
     const text = clean($(a).text());
     const href = $(a).attr("href") ?? "";

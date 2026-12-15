@@ -26,7 +26,7 @@
  * tools adopt the router (T5); ships standalone.
  */
 
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "@hypercrawl/db/orm";
 import { capabilityMemory, type Db } from "@hypercrawl/db";
 import { inTenant } from "./tenant-db.js";
 

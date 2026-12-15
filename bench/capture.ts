@@ -14,7 +14,7 @@
  * honoured for the HyperCrawlBench token and the per-host rate limit is unchanged.
  *
  * List format: one URL per line, optionally followed by whitespace and a category
- * (`https://example.com/p/1 product`); `#` starts a comment. `--category` is the
+ * (`https://example.com/p/1 product`); `#` at line start or after whitespace starts a comment. `--category` is the
  * default for lines without one.
  *
  * Politeness: robots.txt is fetched once per origin and honoured for the
@@ -150,7 +150,7 @@ export interface ListItem {
 export function parseList(text: string, fallback?: Category): ListItem[] {
   const out: ListItem[] = [];
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/#.*$/, "").trim();
+    const line = raw.replace(/(^|\s)#.*$/, "").trim();
     if (!line) continue;
     const [url, cat] = line.split(/\s+/);
     if (!url) continue;

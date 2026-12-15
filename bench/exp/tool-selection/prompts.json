@@ -687,7 +687,7 @@
    "verbs": {
     "tool": "hypercrawl_status",
     "args": {
-     "action": "scripts"
+     "action": "tools"
     }
    },
    "core": {

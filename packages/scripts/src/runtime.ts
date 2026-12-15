@@ -19,7 +19,7 @@
  */
 import { isLinkedInDomain, reuseDecision, type ReuseResult } from "@hypercrawl/core";
 import type { ElementMatch, ScriptDriver } from "./driver.js";
-import type { IdempotencyRecord, IdempotencyStore } from "./idempotency.js";
+import type { ClaimRequest, IdempotencyRecord, IdempotencyStore } from "./idempotency.js";
 import { noopPacer, type Pacer, type PacerContext } from "./pacer.js";
 import { allowAllPolicy, type ActionPolicy } from "./policy.js";
 import { ACTING_KINDS, ScriptSchema, validateInputs, type InputValues, type Locator, type Script, type Step, type StepKind } from "./schema.js";
@@ -63,6 +63,11 @@ export interface RunOptions {
   allowLinkedInActing?: boolean;
   /** Called when the script should be re-authored or reviewed. */
   onFlag?: (flag: ScriptFlag) => void | Promise<void>;
+  /**
+   * Called with the live HTML of each page whose structure was checked (expectPage), so a
+   * healed run can refresh that page's fingerprint (healScript in catalog.ts).
+   */
+  onPageChecked?: (pageId: string, html: string) => void | Promise<void>;
   verifyTimeoutMs?: number;
   pollIntervalMs?: number;
 }
@@ -137,19 +142,31 @@ export function notPerformed(err: unknown): boolean {
   return /^(click|type): (no resolvable target\b|target is .*; nothing was pressed$)/.test(message);
 }
 
-function hostAllowed(script: Script, url: string): boolean {
+/**
+ * How closely `url` is on the script's site: the length of the longest of the script's
+ * host and aliases that the url's host equals or is a subdomain of, or 0 when the url is
+ * not on the site (or not http(s)). The runtime acts only where this is above 0, and a
+ * catalog with several host lines of one id runs the line that scores highest.
+ */
+export function scriptHostMatch(script: Pick<Script, "site">, url: string | undefined): number {
   let host: string;
   try {
-    const u = new URL(url);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const u = new URL(url ?? "");
+    if (u.protocol !== "http:" && u.protocol !== "https:") return 0;
     host = u.hostname.toLowerCase();
   } catch {
-    return false;
+    return 0;
   }
-  return [script.site.host, ...script.site.hostAliases].some((h) => {
+  let best = 0;
+  for (const h of [script.site.host, ...script.site.hostAliases]) {
     const want = h.toLowerCase();
-    return host === want || host.endsWith(`.${want}`);
-  });
+    if (host === want || host.endsWith(`.${want}`)) best = Math.max(best, want.length);
+  }
+  return best;
+}
+
+function hostAllowed(script: Script, url: string): boolean {
+  return scriptHostMatch(script, url) > 0;
 }
 
 function hostOf(url: string): string {
@@ -248,6 +265,9 @@ export async function runScript(script: Script, rawInputs: Record<string, unknow
    * an error known to come before anything is pressed (notPerformed), which releases the claim.
    */
   let acting = false;
+  /** The policy that admitted the claim and its request, so a release can give the cap slot back. */
+  let admittedPolicy: ActionPolicy | undefined;
+  let admittedReq: ClaimRequest | undefined;
   const gate = async (step: Step, irreversible: boolean) => {
     if (irreversible && !claimed) {
       const url = await driver.currentUrl();
@@ -271,6 +291,8 @@ export async function runScript(script: Script, rawInputs: Record<string, unknow
         if (!admitted.allow) throw refused(admitted.reason);
         if (!admitted.claim.claimed) throw new AlreadyDone(admitted.claim.existing);
         claimed = true;
+        admittedPolicy = policy;
+        admittedReq = req;
       } else {
         const decision = await policy.beforeIrreversible(ctx);
         if (!decision.allow) throw refused(decision.reason);
@@ -439,7 +461,9 @@ export async function runScript(script: Script, rawInputs: Record<string, unknow
         const url = await driver.currentUrl();
         if (!new RegExp(page.urlPattern).test(url) && !irreversiblePerformed)
           throw new StepFailure({ kind: "unexpected_page", stepId: step.id, message: `step "${step.id}": expected page "${page.id}" but the browser is on ${url}` });
-        const decision = reuseDecision(page.fingerprint, await driver.html(), page.dependsOn);
+        const html = await driver.html();
+        await opts.onPageChecked?.(page.id, html);
+        const decision = reuseDecision(page.fingerprint, html, page.dependsOn);
         base.structure.push({
           pageId: page.id,
           url,
@@ -463,15 +487,21 @@ export async function runScript(script: Script, rawInputs: Record<string, unknow
       if (err instanceof AlreadyDone) return { ...base, status: "duplicate", previous: err.previous };
       const failure: ScriptFailure =
         err instanceof StepFailure ? err.failure : { kind: "step_error", stepId: step.id, message: `step "${step.id}": ${(err as Error).message}` };
-      if (acting && notPerformed(err)) {
-        // Refused or unresolved before anything was pressed: release the claim so a retry can run.
-        if (claimed && key && opts.store) await opts.store.release(scope, key);
+      if (acting && notPerformed(err) && !irreversiblePerformed) {
+        // Refused or unresolved before anything irreversible was pressed: release the claim (and
+        // the policy's cap slot) so a retry can run.
+        if (claimed && key && opts.store) {
+          await opts.store.release(scope, key);
+          await admittedPolicy?.release?.(admittedReq!);
+        }
         claimed = false;
-      } else if (acting) {
+      } else if (acting && !notPerformed(err)) {
         // The irreversible action itself threw: it may have taken effect.
         await settle("in_doubt", { failure });
         irreversiblePerformed = true;
       } else if (irreversiblePerformed) {
+        // Includes a later press refused after an earlier irreversible press ran: the action may
+        // be half done, so the claim and the cap slot are kept.
         await settle("unverified", { failure });
       }
       if (failure.kind === "selector_missing") await flag({ reason: "selector_missing", stepId: step.id, detail: failure.message });

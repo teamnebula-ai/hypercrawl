@@ -25,7 +25,7 @@
  */
 import { z, type ZodRawShape } from "zod";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { VERB_FACADES } from "./verbs.js";
+import { VERB_FACADES, VERB_NAMES } from "./verbs.js";
 
 interface ToolConfig {
   title?: string;
@@ -89,6 +89,11 @@ export interface Facade {
   /** Accept unlisted keys and forward them (for hidden options such as crawl budgetMs). */
   passthrough?: boolean;
   /**
+   * Keys a strict facade (the verbs) accepts without listing them, and forwards (e.g. read's
+   * budgetMs, a hidden crawl option). Every other key outside the shape is refused.
+   */
+  hiddenArgs?: string[];
+  /**
    * Every tool an action may route to, when the router picks among several
    * (e.g. session list -> auth/account/browser list). The action is offered when
    * any of them is registered. Defaults to `[actions[action]]`.
@@ -98,6 +103,17 @@ export interface Facade {
   injects?: Record<string, string[]>;
   /** Wraps the routed call (verb-level rules such as act's confirm and idempotency key). */
   invoke?: (args: Record<string, unknown>, run: () => Promise<unknown>) => Promise<unknown>;
+  /**
+   * Keys and description added only while an opt-in feature flag is on (read when the
+   * toolsets are applied). Returns undefined when off, so the listed schema is unchanged.
+   */
+  flagged?: () => { shape: ZodRawShape; description?: string; actions?: Record<string, string> } | undefined;
+}
+
+/** A facade's actions, plus any an opt-in flag adds (unchanged when the flag is off). */
+function actionsOf(facade: Facade): Record<string, string> | undefined {
+  const extra = facade.flagged?.()?.actions;
+  return extra && facade.actions ? { ...facade.actions, ...extra } : facade.actions;
 }
 
 const str = (d?: string) => (d ? z.string().describe(d) : z.string()).optional();
@@ -345,10 +361,15 @@ export const TOOL_SCOPES: Readonly<Record<string, ToolScope>> = {
   hypercrawl_agent: "run",
   hypercrawl_apply: "run",
   hypercrawl_script_run: "run",
+  hypercrawl_script_list: "read",
   // browser sessions
   ...Object.fromEntries(
     BROWSER_ACTIONS.map((a) => [`hypercrawl_browser_${a}`, a === "list" || a === "tab_list" ? "read" : "run"] as const),
   ),
+  // HYPERCRAWL_SNAPSHOT (experimental; registered only with the flag on)
+  hypercrawl_crawl_snapshot: "run",
+  hypercrawl_browser_observe: "run",
+  hypercrawl_browser_step: "run",
   // logins and the account pool
   hypercrawl_auth_save: "admin",
   hypercrawl_auth_list: "read",
@@ -402,7 +423,7 @@ export function facadeRouteTarget(facade: Facade, args: Record<string, unknown>)
 /** The scope each action of a multiplexed facade needs (the routed tool's scope). */
 export function facadeActionScopes(facade: Facade): Record<string, ToolScope | undefined> {
   return Object.fromEntries(
-    Object.keys(facade.actions ?? {}).map((action) => {
+    Object.keys(actionsOf(facade) ?? {}).map((action) => {
       const target = facadeRouteTarget(facade, { action });
       return [action, target ? TOOL_SCOPES[target] : undefined];
     }),
@@ -574,6 +595,24 @@ const TOOLSET_MEMBERS = new Set(Object.values(TOOLSETS).flat());
 
 const errorResult = (text: string) => ({ isError: true as const, content: [{ type: "text" as const, text }] });
 
+/**
+ * The verbs refuse arguments they do not declare instead of dropping them, so a misspelt or
+ * misplaced key (e.g. `query` on read) is reported, not silently ignored. Legacy tool names
+ * and the older `core` facades keep accepting (and dropping) them, as before.
+ */
+const STRICT_FACADES: ReadonlySet<string> = new Set(VERB_NAMES);
+
+/**
+ * The typed refusal for undeclared arguments: an error-codes.md envelope with code
+ * UNKNOWN_ARGUMENTS that names the unknown keys and lists the valid ones.
+ */
+export function unknownArgumentsResult(tool: string, unknown: string[], valid: string[]) {
+  const error =
+    `${tool} does not take ${unknown.map((k) => JSON.stringify(k)).join(", ")}. ` +
+    `Valid arguments: ${valid.join(", ")}.`;
+  return errorResult(JSON.stringify({ code: "UNKNOWN_ARGUMENTS", retryable: false, error, tool, unknown, valid }));
+}
+
 /** Keys the target schema declares; undefined when it accepts extra keys. */
 function declaredKeys(schema: unknown): string[] | undefined {
   const s = schema as { shape?: Record<string, unknown>; _zod?: { def?: { catchall?: unknown } } } | undefined;
@@ -604,10 +643,11 @@ async function dispatch(catalog: ToolCatalog, tool: string, args: Record<string,
 
 /** The route of one facade call, exactly as the facade handler resolves it (action must be known). */
 function resolveRoute(facade: Facade, args: Record<string, unknown>): Route | undefined {
-  if (facade.actions) {
+  const actions = actionsOf(facade);
+  if (actions) {
     const action = (typeof args.action === "string" ? args.action : undefined) ?? facade.defaultAction;
-    if (!action || !Object.hasOwn(facade.actions, action)) return undefined;
-    return facade.route?.({ ...args, action }) ?? { tool: facade.actions[action]!, args: omit(args, ["action"]) };
+    if (!action || !Object.hasOwn(actions, action)) return undefined;
+    return facade.route?.({ ...args, action }) ?? { tool: actions[action]!, args: omit(args, ["action"]) };
   }
   return facade.route?.(args) ?? { tool: facade.targets[0]!, args };
 }
@@ -623,8 +663,13 @@ export function routeToolCall(name: string, args: Record<string, unknown>): Rout
   return facade ? resolveRoute(facade, args) : undefined;
 }
 
-function facadeHandler(catalog: ToolCatalog, facade: Facade, available: string[]) {
+function facadeHandler(catalog: ToolCatalog, facade: Facade, available: string[], declared?: string[]) {
+  const accepted = declared ? new Set([...declared, ...(facade.hiddenArgs ?? [])]) : undefined;
   return async (args: Record<string, unknown>, extra: unknown) => {
+    if (accepted && declared) {
+      const unknown = Object.keys(args).filter((k) => !accepted.has(k));
+      if (unknown.length > 0) return unknownArgumentsResult(facade.name, unknown, declared);
+    }
     if (facade.actions) {
       const action = (args.action as string | undefined) ?? facade.defaultAction;
       if (!action || !available.includes(action)) {
@@ -669,22 +714,32 @@ export function applyToolsets(server: McpServer, catalog: ToolCatalog, value: st
     if (!wanted(facade.name)) continue;
     const reachable = facade.targets.filter((t) => catalog.tools.has(t));
     if (reachable.length === 0) continue;
-    let shape: ZodRawShape = facade.shape;
+    const ext = facade.flagged?.();
+    let shape: ZodRawShape = ext ? { ...facade.shape, ...ext.shape } : facade.shape;
     let available: string[] = [];
-    if (facade.actions) {
-      available = Object.entries(facade.actions)
+    const actions = actionsOf(facade);
+    if (actions) {
+      available = Object.entries(actions)
         .filter(([action, tool]) => (facade.actionTargets?.[action] ?? [tool]).some((t) => catalog.tools.has(t)))
         .map(([action]) => action);
       const action = z.enum(available as [string, ...string[]]);
-      shape = { action: facade.defaultAction ? action.optional() : action, ...facade.shape };
+      shape = { action: facade.defaultAction ? action.optional() : action, ...shape };
     }
     const original = catalog.tools.get(facade.name)?.config;
+    const strict = STRICT_FACADES.has(facade.name);
+    // A strict facade lets every key through validation so its handler can name the unknown
+    // ones. The listed schema is unchanged (no additionalProperties for a plain verb, `{}` for a
+    // passthrough one): the list stays as small as before, and the refusal says what is valid.
+    const loose = z.object(shape).catchall(z.unknown());
+    const inputSchema = strict
+      ? (facade.passthrough ? loose : loose.meta({ additionalProperties: undefined }))
+      : facade.passthrough ? loose : shape;
     // The prototype method bypasses the capture wrapper: facades are not legacy catalog entries.
     (McpServer.prototype.registerTool as unknown as (n: string, c: ToolConfig, cb: ToolHandler) => RegisteredTool).call(server, facade.name, {
-      description: facade.description,
-      inputSchema: facade.passthrough ? z.object(shape).catchall(z.unknown()) : shape,
+      description: ext?.description ?? facade.description,
+      inputSchema,
       ...(facade.annotations ?? original?.annotations ? { annotations: facade.annotations ?? original?.annotations } : {}),
-    }, facadeHandler(catalog, facade, available) as ToolHandler);
+    }, facadeHandler(catalog, facade, available, strict ? Object.keys(shape) : undefined) as ToolHandler);
     listed.push(facade.name);
   }
   return { listed, selection };

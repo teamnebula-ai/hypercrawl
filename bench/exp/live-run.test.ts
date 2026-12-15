@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Arm, ArmRunOpts } from "./arms.js";
-import { HostGate, loadGold, parseArgs, runRound, seededShuffle } from "./live-run.js";
+import { ALL_ARMS, DEFAULT_ARMS, HostGate, armShas, loadGold, makeArms, parseArgs, resolveArmSetup, runRound, seededShuffle } from "./live-run.js";
 import type { ArmName, ArmResult, ExpGold } from "./types.js";
 
 function gold(id: string, url: string, needle?: string): ExpGold {
@@ -220,5 +220,72 @@ describe("runRound", () => {
     await runRound({ pages, arms: [fakeArm("C-readability", log)], round: 1, out, concurrency: 1, gapMs: 0, limit: 2 }, deps());
     expect(rows(out, 1).map((r) => r.pageId)).toEqual(["p1", "p2"]);
     expect(existsSync(join(out, "round-1.meta.json"))).toBe(true);
+  });
+});
+
+describe("D-variant: a fourth HyperCrawl arm with its own checkout and DB", () => {
+  const base = ["--gold", "g", "--round", "1", "--out", "o"];
+
+  it("parses --arm-d-root and --db-d and accepts D-variant in --arms; the default list leaves D out", () => {
+    const a = parseArgs([...base, "--arms", "A-main,D-variant", "--arm-d-root", "/ck/d", "--db-d", "postgres://x/arm_d"]);
+    expect(a.arms).toEqual(["A-main", "D-variant"]);
+    expect(a.armDRoot).toBe("/ck/d");
+    expect(a.dbD).toBe("postgres://x/arm_d");
+    expect(ALL_ARMS).toContain("D-variant");
+    expect(DEFAULT_ARMS).toEqual(["A-main", "B-branch", "C-readability"]);
+    expect(parseArgs(base).arms).not.toContain("D-variant");
+  });
+
+  it("resolveArmSetup: flags beat env beat defaults for A/B; D takes flags only and needs a checkout when selected", () => {
+    const opts = { env: {}, bRoot: "/ck/b", home: "/fakehome" };
+    const def = resolveArmSetup(parseArgs(base), opts);
+    expect(def["A-main"]).toEqual({ root: "/fakehome/Stash/hypercrawl-exp/arm-a-main", db: "postgres://hc@127.0.0.1:54329/arm_a" });
+    expect(def["B-branch"]).toEqual({ root: "/ck/b", db: "postgres://hc@127.0.0.1:54329/arm_b" });
+    expect(def["D-variant"]).toBeUndefined();
+    const envAB = resolveArmSetup(parseArgs(base), { ...opts, env: { EXP_ARM_A_ROOT: "/env/a", EXP_DB_B: "postgres://env/b" } });
+    expect(envAB["A-main"].root).toBe("/env/a");
+    expect(envAB["B-branch"].db).toBe("postgres://env/b");
+
+    expect(() => resolveArmSetup(parseArgs([...base, "--arms", "D-variant"]), opts)).toThrow(/--arm-d-root/);
+    const flags = resolveArmSetup(parseArgs([...base, "--arms", "B-branch,D-variant", "--arm-d-root", "/ck/d"]), opts);
+    expect(flags["D-variant"]).toEqual({ root: "/ck/d", db: "postgres://hc@127.0.0.1:54329/arm_d" });
+    const db = resolveArmSetup(parseArgs([...base, "--arms", "D-variant", "--arm-d-root", "/ck/d", "--db-d", "postgres://x/d"]), opts);
+    expect(db["D-variant"]).toEqual({ root: "/ck/d", db: "postgres://x/d" });
+  });
+
+  it("makeArms builds D exactly like A, through the HyperCrawl factory with its own root and DB", () => {
+    const calls: Array<[string, string, string]> = [];
+    const setup = resolveArmSetup(parseArgs([...base, "--arms", "A-main,B-branch,C-readability,D-variant", "--arm-a-root", "/ck/a", "--arm-d-root", "/ck/d", "--db-d", "pg://d"]), { env: {}, bRoot: "/ck/b", home: "/fakehome" });
+    const arms = makeArms(["A-main", "B-branch", "C-readability", "D-variant"], setup, {
+      hyperCrawl: (name, root, db) => { calls.push([name, root, db]); return { name, run: async () => { throw new Error("unused"); } }; },
+      readability: () => ({ name: "C-readability", run: async () => { throw new Error("unused"); } }),
+    });
+    expect(arms.map((a) => a.name)).toEqual(["A-main", "B-branch", "C-readability", "D-variant"]);
+    expect(calls).toEqual([
+      ["A-main", "/ck/a", "postgres://hc@127.0.0.1:54329/arm_a"],
+      ["B-branch", "/ck/b", "postgres://hc@127.0.0.1:54329/arm_b"],
+      ["D-variant", "/ck/d", "pg://d"],
+    ]);
+  });
+
+  it("armShas records A and B as before and adds D only when D runs", () => {
+    const sha = (root: string) => `sha:${root}`;
+    const opts = { env: {}, bRoot: "/ck/b", home: "/fakehome" };
+    const def = parseArgs([...base, "--arm-a-root", "/ck/a"]);
+    expect(armShas(def.arms, resolveArmSetup(def, opts), sha)).toEqual({ "A-main": "sha:/ck/a", "B-branch": "sha:/ck/b" });
+    const withD = parseArgs([...base, "--arms", "B-branch,D-variant", "--arm-a-root", "/ck/a", "--arm-d-root", "/ck/d"]);
+    expect(armShas(withD.arms, resolveArmSetup(withD, opts), sha)).toEqual({ "A-main": "sha:/ck/a", "B-branch": "sha:/ck/b", "D-variant": "sha:/ck/d" });
+  });
+
+  it("runRound runs a D arm alongside the others and the meta records its sha", async () => {
+    const out = tmp();
+    const log: Array<{ arm: ArmName; url: string; t0: number; t1: number }> = [];
+    const arms = (["A-main", "B-branch", "D-variant"] as const).map((n) => fakeArm(n, log));
+    const d = deps({ describeEnv: async () => ({ chromium: "c", node: "n", shas: { "A-main": "aaa", "B-branch": "bbb", "D-variant": "ddd" } }) });
+    await runRound({ pages: [gold("p1", "https://one.example/a")], arms, round: 3, out, concurrency: 1, gapMs: 0 }, d);
+    expect(rows(out, 3).map((r) => r.arm).sort()).toEqual(["A-main", "B-branch", "D-variant"]);
+    const meta = JSON.parse(readFileSync(join(out, "round-3.meta.json"), "utf8"));
+    expect(meta.arms).toEqual(expect.arrayContaining(["D-variant"]));
+    expect(meta.shas["D-variant"]).toBe("ddd");
   });
 });

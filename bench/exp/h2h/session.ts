@@ -43,6 +43,8 @@ export interface CallRecord {
   isError: boolean;
   text: string;
   ms: number;
+  /** Epoch ms when the call started (for lining calls up with server-side timestamps). */
+  at?: number;
 }
 
 export type AfterCall = (rec: CallRecord) => void | Promise<void>;
@@ -70,7 +72,7 @@ export class RecordingSession implements ToolSession {
     } catch (e) {
       r = { isError: true, text: e instanceof Error ? e.message : String(e) };
     }
-    const rec: CallRecord = { tool, args, isError: r.isError, text: r.text, ms: Date.now() - t0 };
+    const rec: CallRecord = { tool, args, isError: r.isError, text: r.text, ms: Date.now() - t0, at: t0 };
     this.calls.push(rec);
     await this.afterCall?.(rec);
     return r;
@@ -85,8 +87,13 @@ export class RecordingSession implements ToolSession {
   }
 }
 
-/** Spawn the checkout's hypercrawl-mcp on the default toolset. `fixture` lets the egress check admit loopback. */
-export async function openToolSession(o: { root: string; dbUrl: string; fixture: boolean; extraEnv?: Record<string, string> }): Promise<ToolSession> {
+/**
+ * Spawn the checkout's hypercrawl-mcp on the default toolset. `fixture` lets the egress check admit loopback.
+ * `stderr` receives the server's stderr (otherwise discarded), e.g. Playwright's DEBUG=pw:api log for profiling.
+ */
+export async function openToolSession(o: {
+  root: string; dbUrl: string; fixture: boolean; extraEnv?: Record<string, string>; stderr?: (chunk: string) => void;
+}): Promise<ToolSession> {
   const base = armEnv(process.env, o.fixture ? "http://127.0.0.1/" : "https://example.com/", o.dbUrl);
   delete base.HYPERCRAWL_TOOLSETS;
   const env: Record<string, string> = {};
@@ -96,8 +103,12 @@ export async function openToolSession(o: { root: string; dbUrl: string; fixture:
     args: [join(o.root, "packages/hypercrawl-mcp/src/index.ts")],
     cwd: o.root,
     env,
-    stderr: "ignore",
+    stderr: o.stderr ? "pipe" : "ignore",
   });
+  if (o.stderr) {
+    const sink = o.stderr;
+    transport.stderr?.on("data", (b: Buffer) => sink(b.toString("utf8")));
+  }
   const client = new Client({ name: "hypercrawl-h2h", version: "1.0.0" });
   await client.connect(transport);
   return {

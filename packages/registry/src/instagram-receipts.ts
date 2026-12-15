@@ -6,7 +6,7 @@
  * role per call (tenant-db.ts); every query also filters tenant_id explicitly.
  */
 
-import { and, count, eq, gte } from "drizzle-orm";
+import { and, count, eq, gte } from "@hypercrawl/db/orm";
 import { instagramActionReceipts, type Db, type InstagramActionReceiptRow } from "@hypercrawl/db";
 
 import { inTenant } from "./tenant-db.js";

@@ -1,0 +1,15 @@
+flowchart LR
+    subgraph Guarded["Every outbound path goes through the egress guard"]
+        U1["Tool URL arguments"]
+        U2["Plain fetches, API replay,<br/>robots, search, documents"]
+        U3["Every browser context<br/>(route guard)"]
+        U4["Webhooks"]
+    end
+    Guarded --> EG{{"core/src/egress.ts<br/>http(s) only · every DNS answer checked<br/>no private, loopback or metadata addresses"}}
+    EG --> WEB(("Public web"))
+
+    T["Tenant A request"] --> RLS[("Postgres<br/>row-level security<br/>per tenant")]
+    T2["Tenant B request"] --> RLS
+    RLS --> ENC["Saved logins<br/>AES-256-GCM at rest"]
+
+    EXT["Chrome extension"] -- "chrome-extension:// origin<br/>+ optional token" --> BR["Bridge"]

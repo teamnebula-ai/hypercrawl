@@ -17,7 +17,7 @@
 import { admitIpRoyalProxy, requiresIpRoyalProxy } from "./iproyal-budget.js";
 import { runWithProxyWorkload, setProxyReason } from "./proxy-usage.js";
 import { detectCaptcha } from "./captcha.js";
-import { load } from "cheerio";
+import { load } from "./cheerio.js";
 import { shouldBypassProxy } from "./proxy.js";
 import { isDocumentHtml } from "./documents/html.js";
 import { classifyPage, type PageClass } from "./page-class.js";

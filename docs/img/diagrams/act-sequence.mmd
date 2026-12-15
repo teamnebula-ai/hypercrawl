@@ -1,0 +1,24 @@
+sequenceDiagram
+    autonumber
+    participant Agent
+    participant Act as hypercrawl_act
+    participant Once as Commit-once guard
+    participant Page as Browser session
+    participant DB as Receipts (Postgres)
+
+    Agent->>Act: session open (optional saved login)
+    Act->>Page: open page, one identity per account
+    Agent->>Act: snapshot
+    Act-->>Agent: elements with stable refs
+    Agent->>Act: script / apply (no confirm)
+    Act-->>Agent: dry-run preview, nothing sent
+    Agent->>Act: same call + confirm:true + idempotencyKey
+    Act->>Once: claim the key
+    alt key already used
+        Once-->>Agent: the first result (no second send)
+    else new key
+        Once->>Page: perform the step, with human pacing when risky
+        Page-->>Once: result
+        Once->>DB: receipt
+        Once-->>Agent: verified result
+    end

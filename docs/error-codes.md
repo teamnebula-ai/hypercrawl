@@ -38,8 +38,10 @@ envelope shape defined here extends that shape.
 | `NO_PROVIDERS` | search only         | false       | Every configured provider was blocked, unreachable, or unavailable inside the budget. `attempts` names the ones walked. |
 | `EMPTY`        | crawl               | false       | The upstream answered 200 but the body had no usable content (empty page, no text, no evidence). Retrying will get the same nothing. |
 | `APP_SHELL`    | crawl               | false       | The page is an application shell: little or no content until its JavaScript produces it, and it still had none after rendering. Not a bot block; a different IP will not help. |
-| `AUTH_WALL`    | crawl               | false       | The page is a sign-in wall (a login form or "sign in to view" gate) where the requested content needs an account. Not a bot block; use a saved session for the site. |
+| `AUTH_WALL`    | crawl               | false       | The page is a sign-in wall (a login form, an identifier-first sign-in form asking for an email or phone, or a "sign in to view" gate) where the requested content needs an account. Not a bot block; use a saved session for the site. |
 | `UNKNOWN`      | crawl               | false       | The fetch failed without a signal that identifies a known category. Inspect `error` before choosing a recovery path. |
+| `UNKNOWN_ARGUMENTS` | MCP verbs | false | The call passed a key the verb does not declare. `unknown` names the keys and `valid` lists the verb's arguments; nothing ran. Returned as an `isError` tool result (no `blocked`: no page was fetched). |
+| `PLATFORM_UNAVAILABLE` | MCP `hypercrawl_find action=platform` | false | The platform could not answer the search (an upstream refusal such as HTTP 403, an unknown provider, or a capability it lacks). `error` is the platform's explanation, `platform` the provider id and `status` the upstream HTTP status when known. Returned as an `isError` tool result instead of plain text, so a plan reading `records` stops with a typed error. |
 | `PROFILE_UNAVAILABLE` | instagram discover | true   | The Instagram profile read finished but returned no profile, usually a login wall or a profile that did not load. Sent as HTTP 502. |
 
 ### Page class
@@ -47,6 +49,15 @@ envelope shape defined here extends that shape.
 Crawl results and body-problem envelopes also carry `pageClass`: `content`, `bot-block`, `app-shell`,
 `auth-wall`, `soft-404` or `empty`. It is additive. `CHALLENGE` and `BLOCKED_403` always report `bot-block`;
 `EMPTY` keeps its code and reports `app-shell`, `soft-404` or `empty`, whichever the body was.
+
+### Page state on the read paths
+
+Every read path (plain fetch, rendered markdown read, snapshot read and REST `/v1/crawl`) runs the
+same page-state check (`classifyPageState`: `content | blocked | app_shell | empty`) on the body
+together with the document's HTTP status and the escalation ladder's blocked verdict. So a 403 or
+429, or a vendor challenge whose body has no marker phrase, is refused as `BLOCKED_403`,
+`BLOCKED_429` or `CHALLENGE` (`pageClass: bot-block`) instead of served as content. A short
+"unsupported browser" interstitial is `CHALLENGE` with `retryable: false`.
 
 ## When each fires
 

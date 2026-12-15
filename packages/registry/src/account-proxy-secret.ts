@@ -6,7 +6,7 @@
  * fails to decrypt instead of handing out someone else's exit.
  */
 
-import { and, eq, getTableColumns, isNotNull } from "drizzle-orm";
+import { and, eq, getTableColumns, isNotNull } from "@hypercrawl/db/orm";
 import { platformAccounts, type Db, type PlatformAccountRow } from "@hypercrawl/db";
 import { open, seal, type SecretBinding } from "./crypto.js";
 

@@ -100,6 +100,6 @@ export async function openMcpSession(o: { root: string; env: Record<string, stri
   };
 }
 
-export function makeHyperCrawlArm(name: "A-main" | "B-branch", root: string, dbUrl: string): Arm {
+export function makeHyperCrawlArm(name: "A-main" | "B-branch" | "D-variant", root: string, dbUrl: string): Arm {
   return makeMcpArm({ name, root, dbUrl, openSession: openMcpSession });
 }

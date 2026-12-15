@@ -15,7 +15,7 @@
  * entry whose tool bears `_ghost_meta.type === 'api'`.
  */
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "@hypercrawl/db/orm";
 import { registryEntries, requestLog, type Db } from "@hypercrawl/db";
 import { inTenant } from "./tenant-db.js";
 import { TemplateSchema, type Template, type ApiMeta, type Selector, type ToolDef } from "@hypercrawl/shared";

@@ -22,6 +22,15 @@
  *     [--actions 80] [--backend playwright|puppeteer] [--seed s] [--out file.json]
  *     [--modes auto,off,light,full] [--repeats 0] [--task-steps 50]
  *     [--account-share 0.2] [--commit-share 0.08] [--friction-at 0.7]
+ *
+ * Escalation (HYPERCRAWL_HUMANIZE_ESCALATION, Phase 8 C5): with --escalation-repeats R it also
+ * runs the --task-steps task under auto R times for each escalation mode (sticky, stepwise) and
+ * each friction scenario (none; one incident before step 35; incidents before steps 10 and 35),
+ * plus all-light as a reference, and reports wall time and automation tells per cell.
+ * --escalation-only skips the per-action and fixed-mode runs.
+ *
+ *     [--escalation-repeats 3] [--escalations sticky,stepwise] [--friction-scenarios none,35,10+35]
+ *     [--escalation-only]
  */
 
 import { createServer } from "node:http";
@@ -58,6 +67,10 @@ const TASK_STEPS = Number(arg("task-steps", "50"));
 const ACCOUNT_SHARE = Number(arg("account-share", "0.2"));
 const COMMIT_SHARE = Number(arg("commit-share", "0.08"));
 const FRICTION_AT = Number(arg("friction-at", "0.7"));
+const ESC_REPEATS = Number(arg("escalation-repeats", "0"));
+const ESCALATIONS = arg("escalations", "sticky,stepwise").split(",").map((m) => m.trim()).filter(Boolean);
+const FRICTION_SCENARIOS = arg("friction-scenarios", "none,35,10+35").split(",").map((m) => m.trim()).filter(Boolean);
+const ESC_ONLY = args.includes("--escalation-only");
 
 const here = dirname(fileURLToPath(import.meta.url));
 const html = readFileSync(join(here, "..", "fixtures", "human-behaviour", "index.html"), "utf8");
@@ -158,7 +171,14 @@ interface ActionRow {
   tells: ReturnType<typeof tellsOf>;
 }
 
-async function runMode(url: string, humanize: HumanizeSetting, steps: Step[], sessionTag = "") {
+interface RunOpts {
+  /** HYPERCRAWL_HUMANIZE_ESCALATION for this run (unset = the config default). */
+  escalation?: string;
+  /** Step indices before which one friction incident is injected (default: --friction-at). */
+  frictionSteps?: number[];
+}
+
+async function runMode(url: string, humanize: HumanizeSetting, steps: Step[], sessionTag = "", ro: RunOpts = {}) {
   const drivable = await withDrivablePage({ backend: BACKEND, headless: true });
   try {
     let dp: AriaCapablePage;
@@ -171,7 +191,13 @@ async function runMode(url: string, humanize: HumanizeSetting, steps: Step[], se
       await raw.goto(url, { waitUntil: "load" });
       dp = createPlaywrightDriverPage(raw);
     }
-    const env = { ...process.env, HYPERCRAWL_HUMANIZE: humanize, HYPERCRAWL_QUIET_HOURS: "off", HYPERCRAWL_ACTION_DAILY_CAP: "0" };
+    const env = {
+      ...process.env,
+      HYPERCRAWL_HUMANIZE: humanize,
+      HYPERCRAWL_QUIET_HOURS: "off",
+      HYPERCRAWL_ACTION_DAILY_CAP: "0",
+      ...(ro.escalation ? { HYPERCRAWL_HUMANIZE_ESCALATION: ro.escalation } : {}),
+    };
     const session = `${SEED}:${humanize}${sessionTag}`;
     // One pacer (one seeded stream, cursor, friction memory) behind both drivers: the
     // anonymous one and the account-bound one act on the same page in the same session.
@@ -183,13 +209,13 @@ async function runMode(url: string, humanize: HumanizeSetting, steps: Step[], se
     const anon = build(false);
     const acct = build(true);
     const host = new URL(url).hostname;
-    const frictionAt = Math.floor(steps.length * FRICTION_AT);
+    const frictionAt = new Set(ro.frictionSteps ?? [Math.floor(steps.length * FRICTION_AT)]);
     const ev = <T>(expr: string): Promise<T> => dp.evaluate<T>(expr);
     const rows: ActionRow[] = [];
     let driverMs = 0;
     const failures: string[] = [];
     for (const [i, a] of steps.entries()) {
-      if (i === frictionAt) anon.pacing?.noteFriction(host, "challenge");
+      if (frictionAt.has(i)) anon.pacing?.noteFriction(host, "challenge");
       const driver = a.account ? acct : anon;
       await ev(`window.__hc.mark(${JSON.stringify(`${i}:${a.kind}`)})`);
       const n0 = await ev<number>("window.__hc.events().length");
@@ -289,10 +315,66 @@ async function main(): Promise<void> {
   const steps = planSteps(N);
   try {
     const runs: Partial<Record<HumanizeSetting, Awaited<ReturnType<typeof runMode>>>> = {};
-    for (const m of MODES) runs[m] = await runMode(url, m, steps);
+    for (const m of ESC_ONLY ? [] : MODES) runs[m] = await runMode(url, m, steps);
     const base = runs.off;
-    const modes = Object.fromEntries(MODES.map((m) => [m, summarise(runs[m]!, base)]));
+    const modes = Object.fromEntries((ESC_ONLY ? [] : MODES).map((m) => [m, summarise(runs[m]!, base)]));
     const task: Record<string, unknown> = {};
+    const escalation: Record<string, unknown> = {};
+    if (ESC_REPEATS > 0) {
+      const taskSteps = planSteps(TASK_STEPS, "task");
+      const cells: Array<{ arm: string; humanize: HumanizeSetting; escalation?: string; scenario: string; frictionSteps: number[] }> = [];
+      for (const scenario of FRICTION_SCENARIOS) {
+        const frictionSteps = scenario === "none" ? [] : scenario.split("+").map(Number);
+        for (const e of ESCALATIONS) cells.push({ arm: `auto/${e}`, humanize: "auto", escalation: e, scenario, frictionSteps });
+      }
+      // All-light reference: a fixed mode, so friction changes nothing; one scenario is enough.
+      cells.push({ arm: "light", humanize: "light", scenario: "any", frictionSteps: [] });
+      for (const c of cells) {
+        const wall: number[] = [];
+        const driverMs: number[] = [];
+        const success: number[] = [];
+        const teleports: number[] = [];
+        const centreClicks: number[] = [];
+        const untrusted: number[] = [];
+        const modeCounts: Array<Record<string, number>> = [];
+        const failures: string[] = [];
+        for (let k = 0; k < ESC_REPEATS; k++) {
+          const t0 = performance.now();
+          const r = await runMode(url, c.humanize, taskSteps, `:esc:${c.arm}:${c.scenario}:${k}`, {
+            ...(c.escalation ? { escalation: c.escalation } : {}),
+            frictionSteps: c.frictionSteps,
+          });
+          wall.push(performance.now() - t0);
+          driverMs.push(r.driverMs);
+          success.push(r.success);
+          teleports.push(r.rows.reduce((s, x) => s + x.tells.teleports, 0));
+          centreClicks.push(r.rows.reduce((s, x) => s + x.tells.centreClicks, 0));
+          untrusted.push(r.rows.reduce((s, x) => s + x.tells.untrusted, 0));
+          failures.push(...r.failures.map((f) => `#${k} ${f}`));
+          const share: Record<string, number> = {};
+          for (const row of r.rows) share[row.mode] = (share[row.mode] ?? 0) + 1;
+          modeCounts.push(share);
+        }
+        escalation[`${c.arm}|${c.scenario}`] = {
+          arm: c.arm,
+          scenario: c.scenario,
+          frictionBeforeSteps: c.frictionSteps,
+          steps: TASK_STEPS,
+          repeats: ESC_REPEATS,
+          wallMsMedian: median(wall),
+          wallMsMin: Math.min(...wall),
+          wallMsMax: Math.max(...wall),
+          driverMsMedian: median(driverMs),
+          wallMs: wall,
+          successPerRepeat: success,
+          teleportPresses: teleports,
+          centreClicks,
+          untrustedEvents: untrusted,
+          modeCounts: modeCounts[0],
+          failures,
+        };
+      }
+    }
     if (REPEATS > 0) {
       const taskSteps = planSteps(TASK_STEPS, "task");
       for (const m of MODES) {
@@ -342,6 +424,7 @@ async function main(): Promise<void> {
       modes,
       perActionAuto: runs.auto?.rows.map(({ tells, ...r }) => ({ ...r, ms: Math.round(r.ms), teleports: tells.teleports, centreClicks: tells.centreClicks })),
       task,
+      escalation,
     };
     const text = JSON.stringify(report, null, 2);
     if (OUT) writeFileSync(OUT, text);

@@ -129,6 +129,8 @@ export interface Pacer {
   noteFriction(host: string, kind: FrictionKind): void;
   /** Friction recorded for `host` (a hostname or a URL), in first-seen order. */
   friction(host: string): FrictionKind[];
+  /** Friction incidents recorded for `host`: every `noteFriction` call, repeats included. */
+  incidents?(host: string): number;
 }
 
 /** A pacing profile. "off" is not a pacer: it means no pacer at all. */
@@ -223,6 +225,8 @@ export function createPacer(opts: PacerOptions): Pacer {
   const isFullHost = (url: string): boolean => fullHosts.length > 0 && matchHostSuffix(hostOf(url), fullHosts) !== undefined;
   /** Host -> friction kinds seen, in first-seen order. Sticky for the pacer's life. */
   const frictionByHost = new Map<string, FrictionKind[]>();
+  /** Host -> friction incidents (every noteFriction call). Shared by every view. */
+  const incidentsByHost = new Map<string, number>();
   const normHost = (h: string): string => (/^[a-z][a-z0-9+.-]*:\/\//i.test(h) ? hostOf(h) : h.trim().toLowerCase().replace(/\.$/, ""));
   /** The profile for an action: per-action option, else full host, else the base. */
   const resolveProfile = (base: HumanProfile, page: HumanPage, o?: ActionProfileOption): HumanProfile => {
@@ -305,9 +309,12 @@ export function createPacer(opts: PacerOptions): Pacer {
       const seen = frictionByHost.get(h) ?? [];
       if (!seen.includes(kind)) seen.push(kind);
       frictionByHost.set(h, seen);
+      incidentsByHost.set(h, (incidentsByHost.get(h) ?? 0) + 1);
     },
 
     friction: (host) => [...(frictionByHost.get(normHost(host)) ?? [])],
+
+    incidents: (host) => incidentsByHost.get(normHost(host)) ?? 0,
 
     permit,
 

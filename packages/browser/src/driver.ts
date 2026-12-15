@@ -45,9 +45,11 @@ import {
   type PacingActionKind,
   type PacingChoice,
   type PacingMode,
+  type EscalationMode,
 } from "./pacing-auto.js";
 import { PacingRefusedError, type PacedActionKind } from "./pacing-limits.js";
 import { createPlaywrightDriverPage } from "./driver-playwright.js";
+import { TARGET_STATE } from "./human-dom.js";
 import { createPuppeteerDriverPage } from "./driver-puppeteer.js";
 import type {
   ClickParams,
@@ -65,6 +67,8 @@ import type {
   EvaluateParams,
   DriverPacing,
   PacingRecord,
+  RefTargets,
+  TargetState,
 } from "./types.js";
 import type {
   SelectParams,
@@ -136,6 +140,7 @@ async function settleDocument(driverPage: DriverPage, detect = false): Promise<F
   if (!isSuccessfulPlainDocument(response)) {
     const base = challengePageFor(driverPage);
     let first: string | undefined;
+    const idle = driverPage.waitForNetworkIdle?.bind(driverPage);
     await waitForChallengeResolved({
       content: async () => {
         const html = await base.content();
@@ -143,7 +148,7 @@ async function settleDocument(driverPage: DriverPage, detect = false): Promise<F
         return html;
       },
       waitForTimeout: base.waitForTimeout,
-    });
+    }, idle ? { networkIdle: idle } : {});
     if (detect && !friction && first !== undefined && looksLikeChallenge(first, response?.status)) friction = "challenge";
   }
   return friction;
@@ -237,6 +242,12 @@ export interface HumanHandle extends DriverHandle {
    * cannot place it itself (the driver then presses End).
    */
   caretToEnd?(): Promise<boolean>;
+  /** Ref steps: hidden/disabled reason and form context (see TARGET_STATE); `scroll` centres it first. */
+  state?(scroll: boolean): Promise<TargetState>;
+  /** Ref steps: would a press at the element's centre reach it? null, else why not. */
+  hitTest?(): Promise<string | null>;
+  /** Ref steps: choose a <select> option by value or label. */
+  selectOption?(value: string): Promise<void>;
 }
 
 /** Options for `createDriver`. No pacer = today's behaviour, byte for byte. */
@@ -257,6 +268,8 @@ export interface AutoPacingOptions {
   fullHosts: readonly string[];
   /** HYPERCRAWL_HUMANIZE_SAFE_HOSTS. */
   safeHosts: readonly string[];
+  /** HYPERCRAWL_HUMANIZE_ESCALATION; default sticky. */
+  escalation?: EscalationMode;
 }
 
 /** Options for `createActDriver` (act/session paths). */
@@ -639,6 +652,8 @@ export function createDriver(initialPage: AriaCapablePage, opts: CreateDriverOpt
   // ---- Human pacing (only when a pacer was injected; otherwise unused). ----
 
   const auto = pacer ? opts.auto : undefined;
+  /** Incidents on a host; a pacer without a counter falls back to its distinct friction kinds. */
+  const incidentsOf = (p: Pacer, host: string): number => p.incidents?.(host) ?? p.friction(host).length;
   let lastDecision: PacingRecord | undefined;
   let decided = 0;
   const counts: Record<PacingMode, number> = { off: 0, light: 0, full: 0 };
@@ -668,6 +683,7 @@ export function createDriver(initialPage: AriaCapablePage, opts: CreateDriverOpt
         friction: pacer.friction(host),
         fullHosts: auto.fullHosts,
         safeHosts: auto.safeHosts,
+        ...(auto.escalation === "stepwise" ? { escalation: "stepwise" as const, incidents: incidentsOf(pacer, host) } : {}),
       });
     } else {
       let url = "";
@@ -705,6 +721,7 @@ export function createDriver(initialPage: AriaCapablePage, opts: CreateDriverOpt
         },
         noteFriction: (host, kind) => pacer.noteFriction(host, kind),
         friction: (host) => pacer.friction(host),
+        incidents: (host) => incidentsOf(pacer, host),
       }
     : undefined;
 
@@ -838,6 +855,112 @@ export function createDriver(initialPage: AriaCapablePage, opts: CreateDriverOpt
     throw new Error("type: no resolvable target (need ref/selector/role+text or x/y)");
   }
 
+  // ---- Ref steps (HYPERCRAWL_SNAPSHOT): probes and ref-addressed actions. Only on a backend
+  // with aria snapshots, because refs resolve through its aria-ref engine. ----
+
+  async function refHandle(ref: string): Promise<HumanHandle | null> {
+    try {
+      return (await page.resolve({ ref }, selectorRefs(ref))) as HumanHandle | null;
+    } catch {
+      return null;
+    }
+  }
+
+  // The mark lives under a registry symbol, not an enumerable window name, and is reset
+  // before every watched press; the listener is added once per document.
+  const NAV_WATCH = `(() => { const k = Symbol.for("hypercrawl.nav"); const w = window; ` +
+    `if (!w[k]) { w[k] = { started: false }; try { w.navigation && w.navigation.addEventListener("navigate", () => { w[k].started = true; }); } catch {} } ` +
+    `w[k].started = false; })()`;
+  const NAV_STARTED = `(() => { const m = window[Symbol.for("hypercrawl.nav")]; return m ? m.started : null; })()`;
+
+  const FOCUSED_STATE = `(${TARGET_STATE.toString()})((() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a; })(), false)`;
+
+  const refTargets: RefTargets | undefined = typeof initialPage.ariaSnapshot === "function"
+    ? {
+        async documentKey() {
+          // A new document gets a new timeOrigin; a same-document navigation changes the URL.
+          return String(await page.evaluate<string>("String(performance.timeOrigin) + ' ' + location.href"));
+        },
+        async state(ref, o) {
+          const h = await refHandle(ref);
+          if (!h?.state) return null;
+          try {
+            return await h.state(o?.scroll === true);
+          } catch {
+            return null;
+          }
+        },
+        async hitTest(ref) {
+          const h = await refHandle(ref);
+          if (!h?.hitTest) return null;
+          try {
+            return await h.hitTest();
+          } catch (err) {
+            return `not reachable (${(err as Error).message.split("\n")[0]})`;
+          }
+        },
+        async focusedState() {
+          try {
+            return (await page.evaluate<TargetState | null>(FOCUSED_STATE)) ?? null;
+          } catch {
+            return null;
+          }
+        },
+        async focus(ref) {
+          const h = await refHandle(ref);
+          if (!h) throw new Error(`focus: ref ${ref} does not resolve`);
+          if (h.focus) await h.focus();
+          else await h.click();
+        },
+        async select(ref, value) {
+          const h = await refHandle(ref);
+          if (!h?.selectOption) return { ok: false, error: `select: ref ${ref} does not resolve to a select` };
+          const p = choose("select", false);
+          if (p) await gate("select", p);
+          await h.selectOption(value);
+          return { ok: true, detail: `selected ${value}` };
+        },
+        async watchNavigation() {
+          try {
+            await page.evaluate<unknown>(NAV_WATCH);
+          } catch {
+            /* mid-navigation: nothing to watch */
+          }
+        },
+        async navigationStarted() {
+          try {
+            // A replaced document has no mark: the navigation has already happened.
+            return (await page.evaluate<unknown>(NAV_STARTED)) !== false;
+          } catch {
+            return true;
+          }
+        },
+        async settle(navigated) {
+          if (navigated) {
+            for (let i = 0; i < 30; i++) {
+              let state = "loading";
+              try {
+                state = String(await page.evaluate<string>("document.readyState"));
+              } catch {
+                state = "loading";
+              }
+              if (state !== "loading") break;
+              await new Promise((r) => setTimeout(r, 100));
+            }
+          }
+          let html = "";
+          try {
+            html = await page.content();
+          } catch {
+            return undefined;
+          }
+          if (!looksLikeChallenge(html)) return undefined;
+          pacer?.noteFriction(currentHost(), "challenge");
+          return "challenge";
+        },
+      }
+    : undefined;
+
   return {
     async navigate(params: NavigateParams): Promise<DriverResult> {
       permit("navigate");
@@ -897,8 +1020,8 @@ export function createDriver(initialPage: AriaCapablePage, opts: CreateDriverOpt
     },
 
     async key(params: KeyParams): Promise<DriverResult> {
-      // Enter submits the focused form: a commit.
-      const p = choose("key", /^(?:Numpad)?Enter$/.test(params.key));
+      // Enter submits the focused form: a commit (as is any press the caller marks as one).
+      const p = choose("key", params.commit === true || /^(?:Numpad)?Enter$/.test(params.key));
       if (p) await gate("key", p);
       await page.keyboardPress(params.key);
       return { text: `pressed ${params.key}` };
@@ -1103,6 +1226,7 @@ export function createDriver(initialPage: AriaCapablePage, opts: CreateDriverOpt
     },
 
     pacing: pacingView,
+    ...(refTargets ? { refTargets } : {}),
   };
 }
 
@@ -1164,6 +1288,7 @@ export function createActDriver(initialPage: AriaCapablePage, opts: ActDriverOpt
       accountBound: opts.accountBound === true || opts.account !== undefined,
       fullHosts: values.HYPERCRAWL_HUMANIZE_FULL_HOSTS,
       safeHosts: values.HYPERCRAWL_HUMANIZE_SAFE_HOSTS,
+      escalation: values.HYPERCRAWL_HUMANIZE_ESCALATION,
     },
   });
 }

@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadLive, type Report } from "./analyze.js";
-import { openHoldout } from "./seal.js";
+import { holdoutNameOf, openHoldout } from "./seal.js";
 import { scorePage, TASK_KINDS, type TaskScore } from "./score.js";
 import { clusterBootstrapDiff, majoritySolved, mcnemarExact } from "./stats.js";
 import type { ArmResult, ExpGold, TaskKind } from "./types.js";
@@ -312,7 +312,12 @@ export function runGate(args: string[], opts: RunGateOptions = {}): { exitCode: 
     let gold = loadGold(resolve(goldPath));
     if (gold.some((x) => x.split === "holdout")) {
       // Throws unless HYPERCRAWL_EXP_HOLDOUT=1; otherwise logs the look to the ledger.
-      openHoldout(`gate ${curLive} vs ${baseLive}`, { env: opts.env, ledgerPath: opts.ledgerPath, gitSha: opts.gitSha });
+      openHoldout(`gate ${curLive} vs ${baseLive}`, {
+        env: opts.env,
+        ledgerPath: opts.ledgerPath,
+        gitSha: opts.gitSha,
+        holdout: holdoutNameOf(resolve(goldPath)) ?? undefined,
+      });
       gold = gold.filter((x) => x.split === "holdout");
     }
     result = gatePaired(gold, loadLive(resolve(baseLive)).results, loadLive(resolve(curLive)).results, g);

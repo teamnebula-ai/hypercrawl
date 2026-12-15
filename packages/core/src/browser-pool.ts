@@ -101,6 +101,34 @@ interface Waiter {
   timer: ReturnType<typeof setTimeout> | undefined;
 }
 
+/**
+ * Close a browser, returning once it is gone. Playwright's close() can fail to settle after
+ * the process has in fact exited (seen with several closed contexts that each had a CDP
+ * session), which hung closeBrowserPools; so this also returns once the browser reports
+ * itself disconnected, and in any case after `maxMs`.
+ */
+async function closeBrowser(browser: PoolableBrowser, maxMs = 15_000): Promise<void> {
+  const closing = browser.close().catch(() => {});
+  if (!browser.isConnected) {
+    await closing;
+    return;
+  }
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const started = Date.now();
+  const gone = new Promise<void>((resolve) => {
+    timer = setInterval(() => {
+      if (browser.isConnected?.() === false || Date.now() - started > maxMs) resolve();
+    }, 50);
+    // Never hold the process open just to watch a close.
+    (timer as unknown as { unref?: () => void }).unref?.();
+  });
+  try {
+    await Promise.race([closing, gone]);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 export class BrowserPool<B extends PoolableBrowser> {
   private idle: Entry<B>[] = [];
   /**
@@ -171,7 +199,7 @@ export class BrowserPool<B extends PoolableBrowser> {
     let entry = this.reuse ? this.idle.pop() : undefined;
     // A browser that died while idle (crash, OOM kill) must not be handed out.
     while (entry && entry.browser.isConnected?.() === false) {
-      await entry.browser.close().catch(() => {});
+      await closeBrowser(entry.browser);
       entry = this.idle.pop();
     }
     if (!entry) {
@@ -202,7 +230,7 @@ export class BrowserPool<B extends PoolableBrowser> {
           entry!.uses >= this.maxUses ||
           entry!.browser.isConnected?.() === false;
         if (retire) {
-          await entry!.browser.close().catch(() => {});
+          await closeBrowser(entry!.browser);
         } else {
           this.idle.push(entry!);
         }
@@ -220,7 +248,7 @@ export class BrowserPool<B extends PoolableBrowser> {
       if (w.timer) clearTimeout(w.timer);
       w.reject(new Error("browser pool is closed"));
     }
-    await Promise.all(idle.map((e) => e.browser.close().catch(() => {})));
+    await Promise.all(idle.map((e) => closeBrowser(e.browser)));
   }
 
   private waitForSlot(): Promise<void> {

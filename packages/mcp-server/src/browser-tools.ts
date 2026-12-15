@@ -6,7 +6,9 @@ import type { DrivablePage } from "@hypercrawl/core";
 import { z } from "zod";
 import { egressUrl } from "./egress-url.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { PACING_MODE_NAMES, type DriverResult, type PageDriver } from "@hypercrawl/browser";
+import { PACING_MODE_NAMES, createRefStepper, type CommitGuard, type DriverResult, type PageDriver, type RefStepper } from "@hypercrawl/browser";
+import { InMemoryIdempotencyStore, type IdempotencyStore } from "@hypercrawl/scripts";
+import { snapshotFeatureEnabled } from "@hypercrawl/shared";
 import {
   configuredEgressIsIpRoyal,
   isProxyTunnelFailure,
@@ -63,6 +65,28 @@ export interface BrowserToolsOptions {
   resolveSession?: SessionResolver;
   /** Record that this stored login landed on a sign-in page. */
   markFailed?: (domain: string, account: string) => Promise<unknown>;
+  /**
+   * Receipts for confirmed ref-step commits (HYPERCRAWL_SNAPSHOT): the action-script receipts
+   * store (Postgres when a database is configured). Default: process memory.
+   */
+  receipts?: IdempotencyStore;
+}
+
+/** Receipts of confirmed ref-step commits share the action-script table under this script id. */
+export const REF_STEP_RECEIPT_ID = "ref-step";
+const processReceipts = new InMemoryIdempotencyStore();
+
+/** A ref stepper's commit guard over a receipts store, scoped to the calling tenant. */
+export function receiptCommitGuard(store: IdempotencyStore, tenant: () => string): CommitGuard {
+  return {
+    async claim(c) {
+      const r = await store.claim({ scope: tenant(), key: c.key, scriptId: REF_STEP_RECEIPT_ID, scriptVersion: 1 });
+      if (r.claimed) return { claimed: true };
+      return { claimed: false, status: r.existing.status, ...(r.existing.result !== undefined && r.existing.result !== null ? { result: r.existing.result } : {}) };
+    },
+    settle: (c, status, result) => store.settle(tenant(), c.key, status, result),
+    release: (c) => store.release(tenant(), c.key),
+  };
 }
 
 /**
@@ -384,6 +408,88 @@ export function registerBrowserTools(
     async ({ sessionId: id }) =>
       withSession(id, async (d) => text(JSON.stringify(await d.readPage(), null, 2))),
   );
+
+  // HYPERCRAWL_SNAPSHOT=1 (experimental): ref snapshots and one ref step at a time, through
+  // the session's own driver (pacing, caps, friction). Not registered with the flag off.
+  if (snapshotFeatureEnabled()) {
+    const steppers = new WeakMap<PageDriver, RefStepper>();
+    const stepperFor = (d: PageDriver): RefStepper => {
+      let s = steppers.get(d);
+      if (!s) {
+        s = createRefStepper(d, { commitGuard: receiptCommitGuard(opts.receipts ?? processReceipts, tenantId) });
+        steppers.set(d, s);
+      }
+      return s;
+    };
+    const json = (v: { ok: boolean }) => ({
+      ...(v.ok ? {} : { isError: true as const }),
+      content: [{ type: "text" as const, text: JSON.stringify(v) }],
+    });
+    const session = (id: string): { driver: PageDriver } | { error: TextResult & { isError: true } } => {
+      const s = store.get(id, tenantId());
+      if (!s) return { error: { isError: true, ...text(`no open browser session "${id}". Open one with hypercrawl_session {action:"open"}.`) } };
+      if (isLinkedInUrl(s.driver.currentUrl()) && !s.linkedInProfile) return { error: { isError: true, ...text(LINKEDIN_PROFILE_REQUIRED) } };
+      return { driver: s.driver };
+    };
+
+    server.registerTool(
+      "hypercrawl_browser_observe",
+      {
+        description:
+          "Experimental (HYPERCRAWL_SNAPSHOT): compact snapshot of the session's page, one line per node with @eN " +
+          "refs on controls, and a snapshotId for hypercrawl_browser_step.",
+        inputSchema: { sessionId, maxLines: z.number().int().min(1).max(5000).optional(), interactive: z.boolean().optional() },
+      },
+      async ({ sessionId: id, maxLines, interactive }) => {
+        const s = session(id);
+        if ("error" in s) return s.error;
+        const r = await stepperFor(s.driver).snapshot({
+          ...(maxLines !== undefined ? { maxLines } : {}),
+          ...(interactive ? { interactive: true } : {}),
+        });
+        if (!r.ok) return json(r);
+        const header = `snapshotId: ${r.snapshotId} · ${r.url} · ${r.lines} lines${r.truncated ? ` of ${r.totalLines}` : ""} · ${r.refs} refs`;
+        return text(`${header}\n${r.title ? `title: ${r.title}\n` : ""}${r.text}`);
+      },
+    );
+
+    server.registerTool(
+      "hypercrawl_browser_step",
+      {
+        description:
+          "Experimental (HYPERCRAWL_SNAPSHOT): one step by ref (or role+name) from the latest snapshotId: click, fill " +
+          "(text), select (value), press (key), scroll, wait (text, ms or urlChange), navigate (url). Returns what " +
+          "changed and a new snapshotId. Typed errors: stale_ref, ambiguous_target, not_found, not_actionable, " +
+          "needs_confirmation (an irreversible step: repeat with confirm:true), pacing_refused, duplicate_commit (a " +
+          "confirmed commit runs once per idempotencyKey, or per page, control and field values without one).",
+        inputSchema: {
+          sessionId,
+          snapshotId: z.string().min(1),
+          op: z.enum(["click", "fill", "select", "press", "scroll", "wait", "navigate"]),
+          ref: z.string().optional(),
+          role: z.string().optional(),
+          name: z.string().optional(),
+          text: z.string().optional(),
+          value: z.string().optional(),
+          key: z.string().optional(),
+          direction: z.enum(["up", "down"]).optional(),
+          amount: z.number().optional(),
+          ms: z.number().int().min(0).max(15_000).optional(),
+          urlChange: z.boolean().optional(),
+          url: egressUrl().optional(),
+          waitUntil: z.enum(["load", "domcontentloaded", "networkidle"]).optional(),
+          confirm: z.boolean().optional(),
+          idempotencyKey: z.string().min(1).max(200).optional(),
+        },
+      },
+      async ({ sessionId: id, ...req }) => {
+        const s = session(id);
+        if ("error" in s) return s.error;
+        if (req.url && isLinkedInUrl(req.url) && !store.get(id, tenantId())?.linkedInProfile) return { isError: true as const, ...text(LINKEDIN_PROFILE_REQUIRED) };
+        return json(await stepperFor(s.driver).step(req));
+      },
+    );
+  }
 
   server.registerTool(
     "hypercrawl_browser_download",

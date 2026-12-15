@@ -5,7 +5,8 @@
  * acting again. Each call runs in the tenant's RLS context; the runtime's scope is
  * the tenant id.
  */
-import { sql, type SQL } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
+import { sql } from "@hypercrawl/db/orm";
 import { appDatabaseUrl, withTenantContext, type Db } from "@hypercrawl/db";
 import { PostgresIdempotencyStore, type IdempotencyStore, type Queryable } from "@hypercrawl/scripts";
 

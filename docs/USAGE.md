@@ -50,14 +50,18 @@ Default (`verbs`: 8 verbs plus `hypercrawl_linkedin_read`):
 | `hypercrawl_session` | `list`, `save`, `delete` (`kind=login\|account\|browser`; `label` implies account), `check`, `login_start`, `login_status`, `verify`, `open`, `close`, `tabs` | `_auth_*`, `_cookie_sync`, `_account_*`, `_browser_open` / `_close` / `_list` / `_tab_list` |
 | `hypercrawl_watch` | `create`, `list`, `get`, `enable`, `disable`, `delete` (`type=schedule\|webhook\|track`, implied by the id given) | `_schedule_*`, `_webhook_*`, `_track_*` |
 | `hypercrawl_runs` | `start`, `get`, `list`, `dataset` (when runs are enabled) | `_run`, `_run_get`, `_run_list`, `_dataset_get` |
-| `hypercrawl_status` | `server` (default), `setup`, `metrics`, `events`, `speed`, `scripts`, `script` (state reads only; the bridge treats `hypercrawl_status` as stateless) | `_status`, `_setup`, `_metrics`, `_events`, `_speed`, `_tools`, `_tool_get` |
+| `hypercrawl_status` | `server` (default), `setup`, `metrics`, `events`, `speed`, `scripts`, `tools`, `tool` (state reads only; the bridge treats `hypercrawl_status` as stateless) | `_status`, `_setup`, `_metrics`, `_events`, `_speed`, `_script_list`, `_tools`, `_tool_get` |
 | `hypercrawl_linkedin_read` | | kept by name and not routed from any verb: the Collector gateway intercepts only this name (reads through your Chrome, approved URLs only) |
 
 A verb adds no capability of its own. It picks the routed tool from `action` (or `mode`),
 drops the verb-only keys (`action`, `mode`, `kind`, `type`), and calls that tool, whose own
 schema validates the arguments. So the routed tool's egress checks, limits and API-key scope
-apply, and **the result is the routed tool's result**. Keys the routed tool does not declare
-are dropped before the call. Main inputs and what comes back:
+apply, and **the result is the routed tool's result**. A key the verb does not declare is
+refused, not dropped: the call returns `isError` with a JSON body
+`{code: "UNKNOWN_ARGUMENTS", retryable: false, error, tool, unknown, valid}` naming the unknown
+keys and listing the verb's valid ones, and nothing runs. The one undeclared key accepted is
+`read`'s `budgetMs` (the page deadline; see [error codes](error-codes.md)). Legacy tool names
+and the `core` facades still ignore undeclared keys. Main inputs and what comes back:
 
 | Verb | Main inputs | Returns |
 | --- | --- | --- |
@@ -68,7 +72,7 @@ are dropped before the call. Main inputs and what comes back:
 | `session` | `kind`, `domain`, `platform`, `label`, `proxy`, `loginId`; open: `url`, `authDomain`, `storageState`, `headless` | open: `{sessionId, url, auth}`; check: source and count (never cookie values); login_start: a private `liveUrl` |
 | `watch` | `type`; schedule: `cron`, `kind`, `input`, `timezone`; webhook: `url`, `event`, `secret`; track: `stream`; ids `scheduleId`, `webhookId` | the created or listed records |
 | `runs` | `start`: run kind and input; `get` / `dataset`: run id | run state, then its dataset |
-| `status` | `domain`, `tool`, `limit` | version, configured capabilities, telemetry. `scripts` / `script` list learned **extraction tools** per domain, not action scripts |
+| `status` | `domain`, `tool`, `limit` | version, configured capabilities, telemetry. `scripts` lists the **action scripts** (`{scripts: [{id, intent, site, authored, version?, host?}]}`; `domain` filters by site). `tools` / `tool` list learned **extraction tools** per domain (before Phase 8: `scripts` / `script`) |
 
 Examples (MCP `tools/call` arguments):
 
@@ -188,10 +192,16 @@ Two ways to upgrade:
    | `hypercrawl_auth_list` / `hypercrawl_auth_login_start` | `hypercrawl_session {action:"list"}` / `{action:"login_start"}` |
    | `hypercrawl_cookie_sync {domain}` | `hypercrawl_session {action:"check", domain}` |
    | `hypercrawl_schedule_create {...}` | `hypercrawl_watch {action:"create", type:"schedule", ...}` |
-   | `hypercrawl_tools {domain}` | `hypercrawl_status {action:"scripts", domain}` |
+   | `hypercrawl_tools {domain}` | `hypercrawl_status {action:"tools", domain}` (before Phase 8 this was `action:"scripts"`, which now lists action scripts) |
 
    One behaviour differs: through the verb, `apply` with `confirm:true` also needs an
    `idempotencyKey`.
+
+**Breaking change in Phase 8: `hypercrawl_status` `scripts` / `script`.** `action: "scripts"`
+used to list learned extraction tools per domain; it now lists the action scripts
+(`{scripts: [{id, intent, site, authored, version?, host?}]}`). `action: "script"` (one extraction
+tool) is gone. For extraction tools call `action: "tools"` (was `scripts`) and `action: "tool"`
+(was `script`); a call still using `script` is refused as an invalid action.
 
 `hypercrawl_status`, `hypercrawl_data`, `hypercrawl_runs` and `hypercrawl_linkedin_read` keep
 their names. Called with no `action`, `hypercrawl_data` and `hypercrawl_status` behave as the
@@ -236,6 +246,35 @@ after 5 minutes, but an un-closed session holds a slot until then.
 
 Session steps are paced per action by default (`HYPERCRAWL_HUMANIZE=auto`: fast unless risk or friction calls for careful or safe); see
 [Identity, stealth and pacing](identity-and-pacing.md).
+
+## Snapshot reads and ref steps (experimental, opt-in)
+
+Off by default. Set `HYPERCRAWL_SNAPSHOT=1` to turn both on. With it off, tool schemas and
+behaviour are unchanged.
+
+- `hypercrawl_read` with `format: "snapshot"` (optional `maxLines`, default 400): renders the
+  page in HyperCrawl's own browser and returns a compact accessibility tree. It has one line per
+  meaningful node, `@eN` refs on interactive elements, and headings and body text as short text
+  lines; wrappers are collapsed. The first line carries a `snapshotId`. Challenge and
+  blocked pages are refused with the same structured error as the markdown read.
+- `hypercrawl_act` with `action: "observe"` (`sessionId`, optional `maxLines`) snapshots an open
+  session's page the same way and returns a `snapshotId`.
+- `hypercrawl_act` with `action: "step"` runs one step on the page: `sessionId`, `snapshotId` (the
+  latest one), `op` (`click | fill | select | press | scroll | wait | navigate`), and a target by
+  `ref` or by `role` and `name`. Each step returns the URL change, a line diff and a new
+  `snapshotId`. Steps fail with a typed `code` instead of guessing:
+  - `stale_ref`: an older snapshot, a navigation, or an element that is gone;
+  - `ambiguous_target`: a name that matches more than one element;
+  - `not_found`;
+  - `not_actionable`: hidden, disabled, covered or unreachable;
+  - `pacing_refused`: a daily cap or quiet hours.
+- An irreversible step needs `confirm: true`; without it the step returns `needs_confirmation`
+  and names the element. Irreversible means a click on a submit control, or on a button, link
+  or menu item named like submit, post, send, publish, reply, comment, delete, buy, pay or
+  apply. It also covers Enter inside a form.
+- Steps run through the session's driver, so pacing (`HYPERCRAWL_HUMANIZE`) and friction
+  recording apply exactly as they do to the other browser steps. So do daily caps and quiet
+  hours, which apply only to sessions bound to an account key.
 
 ## Model-backed paths (opt-in)
 

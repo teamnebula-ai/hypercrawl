@@ -253,6 +253,8 @@ export interface ScrollParams {
 export interface KeyParams {
   /** A Playwright key chord, e.g. "Enter", "Escape", "Control+A". */
   key: string;
+  /** The press commits something (the caller confirmed it): paced as a commit. */
+  commit?: boolean;
 }
 
 /** read_page takes no params (snapshot of the current page). */
@@ -367,6 +369,58 @@ export interface PageDriver {
   currentUrl(): string;
   /** Human pacing state of a paced (act) driver; absent when the driver is unpaced. */
   readonly pacing?: DriverPacing;
+  /**
+   * Element probes and ref-addressed actions for ref steps (HYPERCRAWL_SNAPSHOT,
+   * experimental; see ref-steps.ts). Present only on a backend with aria snapshots.
+   */
+  readonly refTargets?: RefTargets;
+}
+
+/** What a ref step reads about its target before pressing (TARGET_STATE in human-dom.ts). */
+export interface TargetState {
+  /** "hidden", "disabled", "detached from the page", or null. */
+  reason: string | null;
+  /** A form's submit control (a <button> without type, type=submit, input submit/image). */
+  submitControl: boolean;
+  inForm: boolean;
+  /** Accessible text of the element's form's first submit control, when it has one. */
+  formSubmitName: string | null;
+  /** The element's form is a search form (role=search, or a declared method=get). */
+  readOnlyForm?: boolean;
+  editable: boolean;
+  /** A textarea or contenteditable (Enter inserts a line rather than submitting). */
+  multiline: boolean;
+}
+
+export interface RefTargets {
+  /** Identifies the active tab's document: changes on any navigation, including same-document URL changes. */
+  documentKey(): Promise<string>;
+  /**
+   * The state of the element a ref resolves to in the latest aria snapshot, or null when it
+   * does not resolve (removed, or the snapshot was replaced). `scroll` centres it first.
+   */
+  state(ref: string, opts?: { scroll?: boolean }): Promise<TargetState | null>;
+  /** After `state(ref, {scroll: true})`: would a press at its centre reach it? null, else why not. */
+  hitTest(ref: string): Promise<string | null>;
+  /** The focused element's state (reason unused), for a key press without a ref. */
+  focusedState(): Promise<TargetState | null>;
+  focus(ref: string): Promise<void>;
+  /** Choose an option of a <select> by ref (value or label); paced and capped like `select`. */
+  select(ref: string, value: string): Promise<DriverResult>;
+  /**
+   * After a step: wait for a new document to stop loading, and record friction (a
+   * challenge or interstitial) the way a navigation does. Returns the friction seen.
+   */
+  settle(navigated: boolean): Promise<FrictionKind | undefined>;
+  /**
+   * Before a press: start noting whether the current document begins a navigation (the
+   * Navigation API's navigate event, which fires when a link, a form submit or a script
+   * starts one, before the server answers). Optional: without it a step only sees a
+   * navigation once the new document has committed.
+   */
+  watchNavigation?(): Promise<void>;
+  /** After a press: has the watched document started a navigation (or been replaced)? */
+  navigationStarted?(): Promise<boolean>;
 }
 
 /** One pacing decision: the profile an action ran with and why. */
@@ -391,6 +445,8 @@ export interface DriverPacing {
   noteFriction(host: string, kind: FrictionKind): void;
   /** Friction recorded for a host, in first-seen order. */
   friction(host: string): FrictionKind[];
+  /** Friction incidents recorded for a host (repeats of a kind included). */
+  incidents(host: string): number;
 }
 
 // ---------------------------------------------------------------------------

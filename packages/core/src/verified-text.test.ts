@@ -56,6 +56,20 @@ describe("verifyNeedleInMainText: accepts", () => {
   });
 });
 
+describe("verifyNeedleInMainText: header blocks", () => {
+  it("finds a title h1 inside an article <header> that also holds byline text (no glued words)", () => {
+    // Shape: an article header whose inline byline/comment-count runs straight into the h1.
+    const html = page(
+      `${NAV}<main><article><div class="article-top"><header class="article-header">` +
+        `<ul><li><span>Jane Roe</span><span>Dec 9, 2026</span></li><li><a href="#c"><span>0 comments</span></a></li></ul>` +
+        `<h1>Meet The Brand-New Widget Book</h1></header></div>${FILLER}${FILLER}</article></main>${FOOT}`,
+    );
+    const r = verifyNeedleInMainText(html, "Meet The Brand-New Widget Book");
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.payload.text).toBe("Meet The Brand-New Widget Book");
+  });
+});
+
 describe("verifyNeedleInMainText: rejects", () => {
   const reject = (html: string, needle: string): string => {
     const r = verifyNeedleInMainText(html, needle);

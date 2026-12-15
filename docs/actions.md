@@ -23,6 +23,16 @@ can break a platform's terms, and detection costs the account, not just the requ
 
 `linkedin.post` is built from a hand-written fixture and has only been tested offline.
 
+`hypercrawl_status` `action: "scripts"` lists this library and, per script, whether it is authored
+on this server (with the authored version and host); `domain` filters by site.
+
+For one-off steps without a script, the experimental ref steps (`hypercrawl_act`
+`action: "observe"` and `action: "step"`, opt-in with `HYPERCRAWL_SNAPSHOT=1`; see
+[USAGE](USAGE.md#snapshot-reads-and-ref-steps-experimental-opt-in)) drive a session one
+element at a time. An irreversible step there needs `confirm: true`. Confirmed steps go
+through the session driver's daily caps and quiet hours, which apply only when the session is
+bound to an account key, as for the other browser steps. They have no verifier, receipts or idempotency keys.
+
 ## Running a script
 
 Scripts run in a session from `hypercrawl_session` `action: "open"` that is signed in to the
@@ -52,6 +62,12 @@ Authored scripts are kept in process memory per tenant, so author again after a 
 restart. A script that is not authored yet answers "not authored on this server yet: call
 again with author:true".
 
+A script id can be authored on several sites (for example `form.contact`); each site keeps its
+own version line. A run uses the line for `url` when given, else for the page the session is on
+(the site's host, an alias or a subdomain of either). When the id is authored on several sites
+and the page is on none of them (for example `about:blank`), the run is refused with
+`SCRIPT_HOST_AMBIGUOUS`, which lists the hosts: pass `url` or navigate to the site first.
+
 The result is JSON with a `status`:
 
 | `status` | Meaning |
@@ -74,7 +90,8 @@ Two layers stop a repeat:
    refused. This record is in process memory (24 hours).
 2. **The script receipt.** Each script derives its own key from its inputs (for example
    `x.post` from `text`, `x.reply` from `statusUrl` and `text`, `reddit.post` from `subreddit`
-   and `title`, `form.contact` from `email` and `message`). The runtime claims that key just
+   and `title`, `form.contact` from `email` and `message`), plus the tenant, the script id and
+   the script's site host, so the same inputs on two sites are two submissions. The runtime claims that key just
    before the irreversible step and never releases it once the step may have run, so a crash
    leaves a pending receipt that blocks a repeat instead of risking a second post. A repeat
    under a new verb key still returns `duplicate`. Several scripts also look for the same
@@ -98,6 +115,12 @@ script. A refusal stops the run with `policy_blocked`, and nothing is claimed or
 | `HYPERCRAWL_SCRIPT_MIN_GAP_S` | `60` | Minimum seconds between two irreversible actions of one tenant and script; `0` = no gap |
 
 With a database the limits count from the receipts table, so restarts and replicas share them.
+
+A failed run keeps its slot once an irreversible step may have run: a press that threw, a run
+that failed after the press (including a later press refused after an earlier one ran), or a
+result that did not verify. Its receipt stays too, so a retry with the same inputs returns
+`duplicate` and never posts twice. A run that failed before anything irreversible was pressed
+(a pacing refusal, or a target that would not take the press) frees both the receipt and the slot.
 Steps inside a run are also paced like a person, which has its own caps; see
 [Identity, stealth and pacing](identity-and-pacing.md).
 
@@ -139,6 +162,12 @@ that they succeed on the live sites.
 | Replay with the same key | `duplicate` 40/40, 0 duplicate receipts |
 | `login.check` | `logged_in` 20/20 and `logged_out` 20/20 |
 
-Known gap: `hypercrawl_apply` called directly (with `HYPERCRAWL_TOOLSETS=agent`, `legacy` or
-`all`) accepts `confirm:true` without an idempotency key. Through `hypercrawl_act` the key is
-required.
+`hypercrawl_apply` called directly (with `HYPERCRAWL_TOOLSETS=agent`, `legacy` or `all`) and the
+CLI's REST `POST /apply` accept `confirm:true` without an idempotency key (through `hypercrawl_act`
+the key is required). Without one they derive the key from the application (url, profile, context,
+session), and both share one guard: a confirmed application runs once per tenant and key, a repeat
+returns the first result, and a repeat after a failure is refused as in doubt (REST: 409
+`IN_DOUBT`; a key reused for a different application: 409 `IDEMPOTENCY_KEY_REUSED`). A refusal
+before anything was submitted (the daily spend quota, no free browser context) is not a failure
+in doubt: retry once the quota frees. The record is
+in-process (24 hours) and does not survive a restart.

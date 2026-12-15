@@ -2,9 +2,10 @@
  * Driver (b): the router plus scripts, with no model. Bench code only; the router
  * is not wired into the product here.
  *
- * Each task becomes a Plan (planFor): a planner template where one fits
- * (site_records, niche_top_posts_to_post), else a plan written here and checked by
- * validatePlan, the same validator the templates pass. executePlan runs it through
+ * Each task becomes a Plan (planFor) built from planner templates: single_page_read
+ * for the reads, action_script for the action tasks, find_read_data_act for the
+ * find -> read -> data -> act workflows, site_records chained with action_script for
+ * the catalog post, and niche_top_posts_to_post. executePlan runs it through
  * the MCP verbs. For a read or data step that leaves the mode/action open, the
  * router (chooseRoute, v0 by default, over an in-memory request log) picks the
  * candidate, a self-check (no tool error, content or data returned, not blocked)
@@ -15,8 +16,8 @@
  */
 import { pathTemplateOf } from "@hypercrawl/core";
 import {
-  PLAN_TEMPLATES, buildPlan, chooseRoute, recordOutcome, validatePlan,
-  type Candidate, type Plan, type PlanStep, type RouteLogStore, type RouterVersion,
+  PLAN_TEMPLATES, buildPlan, chainPlans, chooseRoute, recordOutcome, validatePlan,
+  type Candidate, type Plan, type RouteLogStore, type RouterVersion,
 } from "@hypercrawl/router";
 import { parseCrawlResult } from "../arms.js";
 import { executePlan, findField, PlanExecError, type VerbStep } from "./plan-exec.js";
@@ -40,104 +41,54 @@ function checked(plan: Plan, source: "template" | "bench", templateId?: string):
   return { plan: r.plan, source, ...(templateId ? { templateId } : {}) };
 }
 
-type Step = PlanStep;
-const verb = (id: string, v: VerbStep["verb"], args: Record<string, unknown>, description: string, extra: Partial<VerbStep> = {}): Step =>
-  ({ id, kind: "verb", verb: v, args, description, dependsOn: [], ...extra }) as Step;
-const input = (id: string, name: string, description: string): Step =>
-  ({ id, kind: "caller_input", name, source: "caller", description, dependsOn: [] }) as Step;
-
-/** open a browser -> author the script -> dry run -> (confirm) -> close. */
-function scriptSteps(o: {
-  base: string; scriptId: string; authorInputs: Record<string, unknown>; inputs: Record<string, unknown>; confirm: boolean; key: string;
-}): Step[] {
-  const sid = { $input: "sessionId" };
-  const steps: Step[] = [
-    verb("open", "hypercrawl_session", { action: "open", url: o.base }, "Open a browser session on the site."),
-    input("session", "sessionId", "The session id the open step returned (the caller passes it: a commit step may not reference a step's output)."),
-    verb("author", "hypercrawl_act", { action: "script", sessionId: sid, scriptId: o.scriptId, author: true, url: o.base, inputs: o.authorInputs }, "Author the script on this site."),
-    verb("dry", "hypercrawl_act", { action: "script", sessionId: sid, scriptId: o.scriptId, inputs: o.inputs }, "Dry run: stops before the irreversible step."),
-  ];
-  if (o.confirm) {
-    steps.push(verb("commit", "hypercrawl_act", { action: "script", sessionId: sid, scriptId: o.scriptId, inputs: o.inputs, confirm: true, idempotencyKey: o.key }, "Commit, once."));
-  }
-  steps.push(verb("close", "hypercrawl_session", { action: "close", sessionId: sid }, "Close the browser."));
-  return steps;
-}
-
 export function planFor(task: Task, given: Record<string, unknown>): PlanChoice {
   const key = str(given.idempotencyKey, `h2h-${task.id}`);
   if (task.kind === "read") {
-    return checked({
-      template: "h2h_read", version: 1,
-      steps: [
-        verb("read", "hypercrawl_read", { url: task.url }, "Read the page as markdown (mode chosen by the router)."),
-        verb("data", "hypercrawl_data", { url: task.url, ...(task.needle ? { needle: task.needle } : {}) }, "Structured data (action chosen by the router)."),
-      ],
-    }, "bench");
+    return checked(buildPlan("single_page_read", { url: task.url, ...(task.needle ? { needle: task.needle } : {}) }), "template", "single_page_read");
   }
   if (task.kind === "action") {
-    const base = str(given.base, "http://127.0.0.1/");
-    return checked({
-      template: "h2h_action", version: 1,
-      steps: scriptSteps({
-        base, scriptId: task.scriptId, authorInputs: (given.authorInputs as Record<string, unknown>) ?? {},
-        inputs: (given.inputs as Record<string, unknown>) ?? {}, confirm: task.scriptId !== "login.check", key,
-      }),
-    }, "bench");
+    const confirm = task.scriptId !== "login.check";
+    return checked(buildPlan("action_script", {
+      siteUrl: str(given.base, "http://127.0.0.1/"), scriptId: task.scriptId,
+      authorInputs: (given.authorInputs as Record<string, unknown>) ?? {}, inputs: (given.inputs as Record<string, unknown>) ?? {},
+      confirm, ...(confirm ? { idempotencyKey: key } : {}),
+    }), "template", "action_script");
   }
   return workflowPlan(task, given, key);
 }
 
 function workflowPlan(task: WorkflowTask, given: Record<string, unknown>, key: string): PlanChoice {
   const shop = str(given.shopBase, "http://127.0.0.1/");
-  const draft = { $input: "draft" };
-  // The planner has no filter op, so a plan cannot pick "a product page" out of the map by
-  // shape. hypercrawl_map lists the seed first even when includePaths excludes it, so the
-  // first product page is urls.1: an index that leans on that ordering (a planner gap).
-  const research: Step[] = [
-    verb("map", "hypercrawl_find", { action: "map", url: shop, includePaths: ["/products/*"], maxPages: 10 }, "List the shop's product pages."),
-    verb("read", "hypercrawl_read", { url: { $ref: "map.urls.1" } }, "Read the first product page."),
-    verb("data", "hypercrawl_data", { url: { $ref: "map.urls.1" } }, "Structured data for it."),
-    input("write", "draft", "Text for the act step, written by the caller from the data."),
-  ];
+  // find_read_data_act: map the shop's product pages, filter out the seed (map lists it first),
+  // read and extract the first product, the caller (writeDraft) writes the text, then the script.
+  const research = (act: Record<string, unknown>) => checked(buildPlan("find_read_data_act", {
+    find: { action: "map", url: shop, includePaths: ["/products/*"], maxPages: 10 },
+    act, confirm: true, idempotencyKey: key,
+  }), "template", "find_read_data_act");
   switch (task.id) {
-    case "wf.marketing": {
-      const x = str(given.xBase, "http://127.0.0.1/");
-      return checked({ template: "h2h_wf_marketing", version: 1, steps: [...research, ...scriptSteps({ base: x, scriptId: "x.post", authorInputs: {}, inputs: { text: draft }, confirm: true, key })] }, "bench");
-    }
+    case "wf.marketing":
+      return research({ siteUrl: str(given.xBase, "http://127.0.0.1/"), scriptId: "x.post", inputs: {}, draftInput: "text" });
     case "wf.deal-reply": {
       const x = str(given.xBase, "http://127.0.0.1/");
       const statusUrl = str(given.statusUrl, `${x}/someone/status/500`);
-      return checked({
-        template: "h2h_wf_deal_reply", version: 1,
-        steps: [...research, ...scriptSteps({ base: x, scriptId: "x.reply", authorInputs: { statusUrl }, inputs: { statusUrl, text: draft }, confirm: true, key })],
-      }, "bench");
+      return research({ siteUrl: x, scriptId: "x.reply", authorInputs: { statusUrl }, inputs: { statusUrl }, draftInput: "text" });
     }
-    case "wf.contact-vendor": {
-      const form = str(given.formBase, "http://127.0.0.1/");
-      return checked({
-        template: "h2h_wf_contact", version: 1,
-        steps: [...research, ...scriptSteps({
-          base: form, scriptId: "form.contact", authorInputs: {},
-          inputs: { name: "Test Person", email: "buyer@example.test", topic: "support", message: draft }, confirm: true, key,
-        })],
-      }, "bench");
-    }
+    case "wf.contact-vendor":
+      return research({
+        siteUrl: str(given.formBase, "http://127.0.0.1/"), scriptId: "form.contact",
+        inputs: { name: "Test Person", email: "buyer@example.test", topic: "support" }, draftInput: "message",
+      });
     case "wf.catalog-post": {
-      const reddit = str(given.redditBase, "http://127.0.0.1/");
       const sub = str(given.subreddit, "fixturelab");
-      const t = buildPlan("site_records", { url: shop, limit: 10, includePaths: ["/products/*"] });
-      return checked({
-        template: "site_records+h2h_post", version: 1,
-        steps: [
-          ...t.steps,
-          input("write", "draft", "Post title listing the products, written by the caller from the records."),
-          ...scriptSteps({
-            base: reddit, scriptId: "reddit.post", authorInputs: { subreddit: sub },
-            inputs: { subreddit: sub, title: draft, body: `Catalog read from ${shop}` }, confirm: true, key,
-          }),
-        ],
-      }, "template", "site_records");
+      const id = "site_records+action_script";
+      const plan = chainPlans(id, [
+        buildPlan("site_records", { url: shop, limit: 10, includePaths: ["/products/*"] }),
+        buildPlan("action_script", {
+          siteUrl: str(given.redditBase, "http://127.0.0.1/"), scriptId: "reddit.post", authorInputs: { subreddit: sub },
+          inputs: { subreddit: sub, body: `Catalog read from ${shop}` }, draftInput: "title", confirm: true, idempotencyKey: key,
+        }),
+      ]);
+      return checked(plan, "template", id);
     }
     case "wf.niche-post": {
       const composeUrl = str(given.composeUrl, "http://127.0.0.1/r/fixturelab/submit");
@@ -169,7 +120,9 @@ function writeDraft(task: Task, outputs: Record<string, unknown>): string {
     const titles = (Array.isArray(outputs.read) ? outputs.read : []).map((r) => findField(r, "title")).filter((t) => typeof t === "string").slice(0, 3);
     return `Top ${ranked.length} posts this week: ${titles.join(" / ")}`;
   }
-  const url = typeof (outputs.map as { urls?: unknown[] })?.urls?.[1] === "string" ? String((outputs.map as { urls: string[] }).urls[1]) : "";
+  // The product page the filter step kept (map lists plain URL strings).
+  const first = Array.isArray(outputs.target) ? outputs.target[0] : undefined;
+  const url = typeof first === "string" ? first : typeof (first as { url?: unknown })?.url === "string" ? String((first as { url: string }).url) : "";
   if (task.id === "wf.contact-vendor") {
     const name = findField(outputs.data, "name");
     return `Hello, I have a question about the ${name ? String(name) : "product"} (${url}): is it in stock?`;
@@ -225,8 +178,9 @@ export interface RouterCtx {
 function claimFromResults(task: Task, outputs: Record<string, unknown>, results: Record<string, ToolResult | ToolResult[]>): Claim {
   if (task.kind === "workflow" && task.act.apply) {
     const post = results.post as ToolResult | undefined;
-    const found = outputs.find as { results?: Array<{ url?: unknown }> } | undefined;
-    const sources = (found?.results ?? []).map((x) => x.url).filter((u): u is string => typeof u === "string");
+    // hypercrawl_find action=platform returns {kind, records[]}.
+    const found = outputs.find as { records?: Array<{ url?: unknown }> } | undefined;
+    const sources = (Array.isArray(found?.records) ? found.records : []).map((x) => x?.url).filter((u): u is string => typeof u === "string");
     const ok = post !== undefined && !post.isError;
     return { done: ok, status: ok ? "previewed" : post ? "failed" : "not_reached", sources };
   }

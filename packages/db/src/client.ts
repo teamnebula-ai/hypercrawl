@@ -26,7 +26,8 @@
  * database to be configured.
  */
 
-import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { nodePgDrizzle } from "./orm.js";
 import { Pool } from "pg";
 import * as schema from "./schema";
 import { pgTlsConfig } from "./tls";
@@ -95,7 +96,7 @@ export function getDb(): Db {
   const service = serviceConnectionConfig(connectionString);
   const tls = pgTlsConfig(service.connectionString);
   _pool = new Pool({ ...service, connectionString: tls.connectionString, ssl: tls.ssl });
-  _db = drizzle({ client: _pool, schema });
+  _db = nodePgDrizzle()({ client: _pool, schema });
   return _db;
 }
 

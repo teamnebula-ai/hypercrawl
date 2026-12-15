@@ -4,6 +4,10 @@
  *   npx tsx bench/exp/live-run.ts --gold <gold.json> --round <n> --out <dir>
  *     [--arms A-main,B-branch,C-readability] [--concurrency 6] [--limit n] [--deadline <ISO>]
  *     [--arm-a-root <checkout>] [--db-a <url>] [--db-b <url>] [--timeout-ms 90000]
+ *     [--arm-d-root <checkout>] [--db-d <url>]
+ *
+ * D-variant is a fourth HyperCrawl arm, run exactly like A-main from its own checkout and DB. It is
+ * not in the default arm list: name it in --arms (with --arm-d-root) to run it. It reads no env vars.
  *
  * Every gold page goes to every arm back to back, in a seeded random order (seed = round*1000 +
  * page index) so the arms see the same site state. Requests to one host are serialised and spaced
@@ -20,7 +24,9 @@ import { DEFAULT_TIMEOUT_MS, makeReadabilityArm, type Arm } from "./arms.js";
 import { makeHyperCrawlArm } from "./mcp-session.js";
 import type { ArmName, ArmResult, ExpGold } from "./types.js";
 
-export const ALL_ARMS: ArmName[] = ["A-main", "B-branch", "C-readability"];
+export const ALL_ARMS: ArmName[] = ["A-main", "B-branch", "C-readability", "D-variant"];
+/** Arms run when --arms is not given. D-variant is opt-in. */
+export const DEFAULT_ARMS: ArmName[] = ["A-main", "B-branch", "C-readability"];
 const DEFAULT_GAP_MS = 1500;
 
 export interface CliArgs {
@@ -35,6 +41,8 @@ export interface CliArgs {
   armARoot?: string;
   dbA?: string;
   dbB?: string;
+  armDRoot?: string;
+  dbD?: string;
 }
 
 export function parseArgs(argv: string[]): CliArgs {
@@ -45,12 +53,13 @@ export function parseArgs(argv: string[]): CliArgs {
       arms: { type: "string" }, concurrency: { type: "string" }, limit: { type: "string" },
       deadline: { type: "string" }, "timeout-ms": { type: "string" },
       "arm-a-root": { type: "string" }, "db-a": { type: "string" }, "db-b": { type: "string" },
+      "arm-d-root": { type: "string" }, "db-d": { type: "string" },
     },
   });
   for (const k of ["gold", "round", "out"] as const) if (!values[k]) throw new Error(`--${k} is required`);
   const round = Number(values.round);
   if (!Number.isInteger(round) || round < 0) throw new Error("--round must be a non-negative integer");
-  const arms = values.arms ? (values.arms.split(",").map((s) => s.trim()).filter(Boolean) as ArmName[]) : [...ALL_ARMS];
+  const arms = values.arms ? (values.arms.split(",").map((s) => s.trim()).filter(Boolean) as ArmName[]) : [...DEFAULT_ARMS];
   for (const a of arms) if (!ALL_ARMS.includes(a)) throw new Error(`unknown arm "${a}" (expected ${ALL_ARMS.join(", ")})`);
   let deadline: Date | undefined;
   if (values.deadline) {
@@ -72,6 +81,8 @@ export function parseArgs(argv: string[]): CliArgs {
     ...(values["arm-a-root"] ? { armARoot: values["arm-a-root"] } : {}),
     ...(values["db-a"] ? { dbA: values["db-a"] } : {}),
     ...(values["db-b"] ? { dbB: values["db-b"] } : {}),
+    ...(values["arm-d-root"] ? { armDRoot: values["arm-d-root"] } : {}),
+    ...(values["db-d"] ? { dbD: values["db-d"] } : {}),
   };
 }
 
@@ -306,19 +317,59 @@ export function chromiumVersion(): string {
   }
 }
 
+export type HyperCrawlArmName = "A-main" | "B-branch" | "D-variant";
+export type ArmSetup = Record<"A-main" | "B-branch", { root: string; db: string }> & { "D-variant"?: { root: string; db: string } };
+
+/**
+ * Checkout and DB per HyperCrawl arm. A and B: flag, then env, then default; B is the current checkout.
+ * D: flags only (--arm-d-root, --db-d); it has no default checkout, so it is resolved (and required)
+ * only when it is selected.
+ */
+export function resolveArmSetup(
+  args: CliArgs,
+  o: { env: Record<string, string | undefined>; bRoot: string; home: string },
+): ArmSetup {
+  const setup: ArmSetup = {
+    "A-main": {
+      root: args.armARoot ?? o.env.EXP_ARM_A_ROOT ?? join(o.home, "Stash/hypercrawl-exp/arm-a-main"),
+      db: args.dbA ?? o.env.EXP_DB_A ?? "postgres://hc@127.0.0.1:54329/arm_a",
+    },
+    "B-branch": { root: o.bRoot, db: args.dbB ?? o.env.EXP_DB_B ?? "postgres://hc@127.0.0.1:54329/arm_b" },
+  };
+  if (args.arms.includes("D-variant")) {
+    if (!args.armDRoot) throw new Error("D-variant needs a checkout: pass --arm-d-root <checkout>");
+    setup["D-variant"] = { root: args.armDRoot, db: args.dbD ?? "postgres://hc@127.0.0.1:54329/arm_d" };
+  }
+  return setup;
+}
+
+export interface ArmFactories {
+  hyperCrawl: (name: HyperCrawlArmName, root: string, dbUrl: string) => Arm;
+  readability: () => Arm;
+}
+
+export function makeArms(names: readonly ArmName[], setup: ArmSetup, f: ArmFactories): Arm[] {
+  return names.map((n) => {
+    if (n === "C-readability") return f.readability();
+    const s = setup[n];
+    if (!s) throw new Error(`no checkout resolved for ${n}`);
+    return f.hyperCrawl(n, s.root, s.db);
+  });
+}
+
+/** Git shas for the run meta: A and B always (as before), D when it runs. */
+export function armShas(names: readonly ArmName[], setup: ArmSetup, sha: (root: string) => string): Record<string, string> {
+  const out: Record<string, string> = { "A-main": sha(setup["A-main"].root), "B-branch": sha(setup["B-branch"].root) };
+  const d = setup["D-variant"];
+  if (d && names.includes("D-variant")) out["D-variant"] = sha(d.root);
+  return out;
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const here = dirname(fileURLToPath(import.meta.url));
-  const bRoot = resolve(here, "../..");
-  const aRoot = args.armARoot ?? process.env.EXP_ARM_A_ROOT ?? join(homedir(), "Stash/hypercrawl-exp/arm-a-main");
-  const dbA = args.dbA ?? process.env.EXP_DB_A ?? "postgres://hc@127.0.0.1:54329/arm_a";
-  const dbB = args.dbB ?? process.env.EXP_DB_B ?? "postgres://hc@127.0.0.1:54329/arm_b";
-  const make: Record<ArmName, () => Arm> = {
-    "A-main": () => makeHyperCrawlArm("A-main", aRoot, dbA),
-    "B-branch": () => makeHyperCrawlArm("B-branch", bRoot, dbB),
-    "C-readability": () => makeReadabilityArm(),
-  };
-  const arms = args.arms.map((n) => make[n]());
+  const setup = resolveArmSetup(args, { env: process.env, bRoot: resolve(here, "../.."), home: homedir() });
+  const arms = makeArms(args.arms, setup, { hyperCrawl: makeHyperCrawlArm, readability: () => makeReadabilityArm() });
   const pages = loadGold(args.gold);
   const res = await runRound(
     {
@@ -330,7 +381,7 @@ async function main(): Promise<void> {
       now: () => Date.now(),
       describeEnv: async () => ({
         chromium: chromiumVersion(), node: process.version,
-        shas: { "A-main": gitSha(aRoot), "B-branch": gitSha(bRoot) },
+        shas: armShas(args.arms, setup, gitSha),
       }),
     },
   );

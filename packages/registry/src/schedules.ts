@@ -1,5 +1,5 @@
 /** Tenant-scoped cron schedules with atomic background firing. */
-import { and, asc, desc, eq, getTableColumns, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, isNull, lte, sql } from "@hypercrawl/db/orm";
 import { getDb, runs, schedules, tenants, type Db, type ScheduleRow } from "@hypercrawl/db";
 import { nextRun } from "./cron.js";
 

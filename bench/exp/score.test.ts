@@ -240,3 +240,63 @@ describe("scorer: arms without the signal (Phase 5 run)", () => {
     expect(s.tasks.data?.needleReturned).toBeUndefined();
   });
 });
+
+describe("scorePage: browser-readable block scoring (secondary)", () => {
+  const blockedGold = () => gold({ block: { blocked: true } });
+  const REAL = [
+    "# Acme Widget",
+    "",
+    "The Acme Widget is a hand-finished steel widget for workshop benches, sold in three sizes with a ten-year warranty.",
+    "Each widget is tested before shipping, and spare parts are listed on the support page for every model we have made.",
+    "Customers use it for clamping, holding and measuring; reviews mention the smooth thread and the solid base plate.",
+  ].join("\n");
+  const CHALLENGE = "# Just a moment...\n\nChecking your browser before accessing shop.example.com.";
+
+  it("default and explicit strict scoring are identical, and add no fields", () => {
+    for (const r of [arm({ blocked: false, markdown: REAL }), arm({ blocked: true }), arm({ blocked: null }), arm({ blocked: false, markdown: CHALLENGE })]) {
+      for (const g of [blockedGold(), gold()]) {
+        const a = scorePage(g, r);
+        expect(scorePage(g, r, { blockScoring: "strict" })).toEqual(a);
+        expect(a.tasks.block).not.toHaveProperty("returnedText");
+      }
+    }
+    const strict = scorePage(blockedGold(), arm({ blocked: false, markdown: REAL })).tasks.block!;
+    expect(strict).toMatchObject({ correct: false, confidentWrong: true });
+  });
+
+  it("gold blocked, arm open, real content returned: correct", () => {
+    const t = scorePage(blockedGold(), arm({ blocked: false, markdown: REAL }), { blockScoring: "browser-readable" }).tasks.block!;
+    expect(t).toMatchObject({ correct: true, confidentWrong: false, returnedText: "content" });
+  });
+
+  it("gold blocked, arm open, challenge text returned: wrong and confidently wrong", () => {
+    const t = scorePage(blockedGold(), arm({ blocked: false, markdown: CHALLENGE }), { blockScoring: "browser-readable" }).tasks.block!;
+    expect(t).toMatchObject({ correct: false, confidentWrong: true, returnedText: "challenge" });
+  });
+
+  it("gold blocked, arm open, thin or missing text: unchanged (wrong, confidently wrong)", () => {
+    for (const markdown of ["# Explore\n\nOnly available when logged in.", null]) {
+      const t = scorePage(blockedGold(), arm({ blocked: false, markdown }), { blockScoring: "browser-readable" }).tasks.block!;
+      expect(t).toMatchObject({ correct: false, confidentWrong: true });
+    }
+  });
+
+  it("every other case is unchanged", () => {
+    const cases = [
+      [blockedGold(), arm({ blocked: true })],
+      [blockedGold(), arm({ blocked: null })],
+      [gold(), arm({ blocked: false, markdown: REAL })],
+      [gold(), arm({ blocked: true, markdown: REAL })],
+      [blockedGold(), arm({ blocked: false, markdown: REAL, error: "timeout" })],
+    ] as const;
+    for (const [g, r] of cases) {
+      expect(scorePage(g, r, { blockScoring: "browser-readable" }).tasks.block).toEqual(scorePage(g, r).tasks.block);
+    }
+  });
+
+  it("page success follows the rescored block task", () => {
+    const g = gold({ block: { blocked: true }, status: { block: "agreed" } });
+    expect(scorePage(g, arm({ blocked: false, markdown: REAL })).pageSuccess).toBe(false);
+    expect(scorePage(g, arm({ blocked: false, markdown: REAL }), { blockScoring: "browser-readable" }).pageSuccess).toBe(true);
+  });
+});

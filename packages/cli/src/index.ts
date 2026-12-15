@@ -3,7 +3,7 @@ import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./n
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedDocument, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
-import { egressRefusal, buildServerDeps, createServer, createHttpRequestServerFactory, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { egressRefusal, buildServerDeps, createServer, createHttpRequestServerFactory, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { verifyImportedLogin } from "./verify-import.js";
 import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore, getSessions, markProfileSeeded, markSessionFailed } from "@hypercrawl/registry";
 import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
@@ -37,7 +37,7 @@ import { HttpBodyOwner, HttpBodyError } from "./http-body-owner.js";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
 import { createGuidedLoginStore, handleLiveRequest } from "@hypercrawl/mcp-server";
 import { buildProfileCrawler, createSiteProfiles, createProfileCleanup, siteProfileRoot, createLinkedInVmProfiles, linkedInProfileRoot } from "@hypercrawl/mcp-server";
-import { createTenantQuotas, installBrowserContextQuota, isQuotaExceeded, limitBrowserSessions, quotaGatedTransport, admitRest, runApplyWithBudget, sendQuotaExceeded, spendSinkFor } from "@hypercrawl/mcp-server";
+import { createTenantQuotas, installBrowserContextQuota, isQuotaExceeded, limitBrowserSessions, quotaGatedTransport, admitRest, restApply, sendQuotaExceeded, spendSinkFor } from "@hypercrawl/mcp-server";
 import { createSessionOwnerStore, trackSessionOwnership } from "./mcp-session-store.js";
 import { createSessionRouter } from "./mcp-session-router.js";
 import { createMcpQuotaGate } from "./http-quota-gate.js";
@@ -844,10 +844,10 @@ async function main(): Promise<void> {
               }
             return;
           }
-          // REST apply route: `POST /apply { url, profile, confirm?, context?, backend?, headless?,
-          // driver?, storageState?, maxSteps?, maxUsd? }` -> the dry-run PREVIEW (default) or the
-          // submission result. Mirrors the hypercrawl_apply MCP tool over plain REST so the cliqk
-          // creator-outbound apply driver can execute an application without speaking MCP JSON-RPC.
+          // REST apply route: `POST /apply { url, profile, confirm?, idempotencyKey?, context?, backend?,
+          // headless?, driver?, storageState?, maxSteps?, maxUsd? }` -> the dry-run PREVIEW (default) or the
+          // submission result. Mirrors the hypercrawl_apply MCP tool over plain REST so a non-MCP
+          // client can execute an application without speaking MCP JSON-RPC.
           // SAFETY: `confirm` is threaded VERBATIM via buildApplyConfig — a real submit fires ONLY
           // on confirm:true; omitted => dry-run. The gate lives in the orchestrator core, not here.
           if (req.method === "POST" && (req.url === "/apply" || (req.url ?? "").startsWith("/apply?"))) {
@@ -867,37 +867,17 @@ async function main(): Promise<void> {
                   sendJson(res, 415, { error: "request body must be application/json" });
                   return;
                 }
-                const input = (applyBody ? JSON.parse(applyBody) : {}) as Partial<
-                  Parameters<typeof buildApplyConfig>[0]
-                >;
-                if (!input.url || typeof input.url !== "string") {
-                  res.statusCode = 400;
-                  res.setHeader("content-type", "application/json");
-                  res.end(JSON.stringify({ error: "url is required" }));
-                  return;
-                }
-                if (!input.profile || typeof input.profile !== "object") {
-                  res.statusCode = 400;
-                  res.setHeader("content-type", "application/json");
-                  res.end(JSON.stringify({ error: "profile is required (CreatorProfile { fields, answers? })" }));
-                  return;
-                }
-                const applyRefusal = await egressRefusal(input.url);
-                if (applyRefusal) {
-                  sendJson(res, 400, { error: applyRefusal });
-                  return;
-                }
-                // Daily spend cap, an "apply" browser-context slot and the spend ledger,
-                // shared with the hypercrawl_apply tool; confirm is threaded verbatim.
+                // Validation, the egress check, the daily spend cap, an "apply" browser-context
+                // slot and the spend ledger are shared with the hypercrawl_apply tool; confirm is
+                // threaded verbatim, and a confirmed apply runs once per (derived) key: a repeat
+                // replays the first result, a repeat after a failure or a reused key gets 409.
                 const applyTenant = caller.tenantId ?? serveTenant();
-                const payload = await runApplyWithBudget({
+                const answer = await restApply({
                   tenantId: applyTenant,
                   spendBudget: () => quotas.remainingUsd(applyTenant),
                   recordSpend: serveDeps.recordSpend,
-                }, input as Parameters<typeof buildApplyConfig>[0]);
-                res.statusCode = 200;
-                res.setHeader("content-type", "application/json");
-                res.end(JSON.stringify(payload));
+                }, applyBody ? JSON.parse(applyBody) : {});
+                sendJson(res, answer.status, answer.json);
               } catch (err) {
                 if (isQuotaExceeded(err)) {
                   sendQuotaExceeded(res, err);

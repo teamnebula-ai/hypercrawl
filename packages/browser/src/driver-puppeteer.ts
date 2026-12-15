@@ -28,7 +28,7 @@ import type { DriverHandle, DriverPage, MouseButton, NavigationResponseInfo } fr
 import type { WaitUntil } from "@hypercrawl/core";
 import { newPuppeteerTab } from "@hypercrawl/core";
 import type { AriaCapablePage, HumanHandle } from "./driver.js";
-import { ACTIONABLE_AT, CARET_TO_END, CONTROL_CHARS, SELECT_ALL_IN } from "./human-dom.js";
+import { ACTIONABLE_AT, CARET_TO_END, PRESS_RECT, CONTROL_CHARS, SELECT_ALL_IN } from "./human-dom.js";
 
 /**
  * Select-all chord keys per platform: a clear-before-type needs Meta+A on macOS and
@@ -85,7 +85,18 @@ async function typeWithoutControlKeys(page: Page, el: ElementHandle<any>, raw: s
 function handleFor(page: Page, el: ElementHandle<any>): HumanHandle {
   return {
     // Human-pacer primitives: the element's viewport box, bring it on screen, focus.
-    boundingBox: () => el.boundingBox(),
+    boundingBox: async () => {
+      const box = await el.boundingBox();
+      if (!box) return box;
+      // A wrapped inline element: press its widest line box, not the box spanning the lines.
+      let r: { dx: number; dy: number; width: number; height: number } | null = null;
+      try {
+        r = await el.evaluate(PRESS_RECT);
+      } catch {
+        r = null;
+      }
+      return r ? { x: box.x + r.dx, y: box.y + r.dy, width: r.width, height: r.height } : box;
+    },
     scrollIntoView: () => el.scrollIntoView(),
     focus: () => el.focus(),
     actionable: (fx: number, fy: number) => el.evaluate(ACTIONABLE_AT, [fx, fy] as [number, number]),
@@ -254,6 +265,9 @@ export function createPuppeteerDriverPage(page: Page): AriaCapablePage {
       }
     },
     navigationResponse: () => navigationResponse,
+    // Puppeteer tracks network activity outside the page; nothing runs in the page for this.
+    waitForNetworkIdle: (timeoutMs: number): Promise<boolean> =>
+      page.waitForNetworkIdle({ idleTime: 500, timeout: timeoutMs }).then(() => true, () => false),
     // Puppeteer's page.evaluate accepts a (arg) => T callback plus a serializable arg,
     // same shape as the agent's read_page snapshot. The __name shim is installed by the
     // backend so esbuild's named-function rewrite is safe in-page.

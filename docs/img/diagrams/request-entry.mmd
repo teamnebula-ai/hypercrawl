@@ -1,0 +1,6 @@
+flowchart LR
+    R["HTTP request"] --> AU["Auth<br/>API key · MCP token · OAuth"]
+    AU --> Q["Tenant quota gate<br/>rate · spend · browsers"]
+    Q --> SR["Session router<br/>forwards to the replica<br/>that owns the browser session"]
+    SR --> H["MCP handler<br/>(one server per request)"]
+    H --> TC["Tenant context<br/>Postgres row-level security"]

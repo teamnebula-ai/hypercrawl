@@ -2,7 +2,24 @@
  * Phase 5 experiment scorer: one ArmResult against one ExpGold. PRD §3.
  * Only tasks whose gold status is "agreed" or "adjudicated" (and that have a gold body) are scored.
  */
+import { returnedTextVerdict, type ReturnedTextVerdict } from "./block-text.js";
 import type { ArmName, ArmResult, ExpGold, Stratum, TaskKind } from "./types.js";
+
+/**
+ * Block task rule.
+ * - strict (the default, primary): the arm's blocked/open call must equal gold.
+ * - browser-readable (secondary, Phase 9 V1): gold block labels come from a plain HTTP client's
+ *   capture, which a real browser often gets past. When gold says blocked and the arm says open,
+ *   the arm is right if its returned text is real content (not a challenge, denied or interstitial
+ *   page, not a data blob, at least MIN_CONTENT_CHARS visible), and still wrong and confidently
+ *   wrong otherwise. Every other case is scored as under strict. Needs no new labels.
+ */
+export type BlockScoring = "strict" | "browser-readable";
+export const BLOCK_SCORINGS: readonly BlockScoring[] = ["strict", "browser-readable"];
+
+export interface ScoreOptions {
+  blockScoring?: BlockScoring;
+}
 
 export const TASK_KINDS: readonly TaskKind[] = ["block", "read", "data", "extract"];
 
@@ -127,6 +144,8 @@ export interface TaskScore {
   boilerplatePresent?: boolean;
   /** data only, when gold expects success: the needle appears in the data payload or the markdown. */
   needleReturned?: boolean;
+  /** block only, browser-readable scoring only, when gold says blocked and the arm says open: what the returned text is. */
+  returnedText?: ReturnedTextVerdict;
   /** extract only. */
   fields?: { correct: number; wrong: number; abstained: number };
 }
@@ -156,7 +175,7 @@ function eligible(gold: ExpGold, kind: TaskKind): boolean {
   return (st === "agreed" || st === "adjudicated") && gold[kind] !== undefined;
 }
 
-export function scorePage(gold: ExpGold, r: ArmResult): PageScore {
+export function scorePage(gold: ExpGold, r: ArmResult, opts: ScoreOptions = {}): PageScore {
   const errored = r.error !== undefined && r.error !== "";
   const tasks: Partial<Record<TaskKind, TaskScore>> = {};
   const base = (kind: TaskKind): TaskScore => ({ kind, correct: false, noSignal: false, confidentWrong: false, errored });
@@ -168,6 +187,13 @@ export function scorePage(gold: ExpGold, r: ArmResult): PageScore {
       else {
         t.correct = r.blocked === gold.block!.blocked;
         t.confidentWrong = !t.correct;
+        if (opts.blockScoring === "browser-readable" && gold.block!.blocked && r.blocked === false) {
+          t.returnedText = returnedTextVerdict(r.markdown);
+          if (t.returnedText === "content") {
+            t.correct = true;
+            t.confidentWrong = false;
+          }
+        }
       }
     }
     tasks.block = t;

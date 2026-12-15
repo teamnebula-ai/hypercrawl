@@ -16,6 +16,9 @@ import {
   probeSite,
   runSampler,
   QUOTAS,
+  buildDrawOrder,
+  manifestHosts,
+  loadExcludeHosts,
   type FetchLike,
 } from "./sample.js";
 import type { SampledUrl } from "./types.js";
@@ -383,5 +386,34 @@ describe("runSampler", () => {
     } finally {
       globalThis.fetch = real;
     }
+  });
+});
+
+describe("host exclusion from several files", () => {
+  it("reads hosts from a capture manifest (url and finalUrl), a gold array and a sampled array", () => {
+    const manifest = JSON.stringify({ entries: [{ url: "https://a.example/x", finalUrl: "https://www.b.example/y" }] });
+    expect([...manifestHosts(manifest)].sort()).toEqual(["a.example", "www.b.example"]);
+    const gold = JSON.stringify([{ pageId: "p", url: "https://c.example/z", split: "dev" }]);
+    expect([...manifestHosts(gold)]).toEqual(["c.example"]);
+    const sampled = JSON.stringify([{ url: "https://d.example/", host: "d.example" }, { host: "e.example" }]);
+    expect([...manifestHosts(sampled)].sort()).toEqual(["d.example", "e.example"]);
+  });
+
+  it("unions hosts across files and the draw order drops them all", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sample-excl-"));
+    const f1 = path.join(dir, "gold.json");
+    const f2 = path.join(dir, "manifest.json");
+    fs.writeFileSync(f1, JSON.stringify([{ url: "https://www.one.example/a" }]));
+    fs.writeFileSync(f2, JSON.stringify({ entries: [{ url: "https://two.example/b" }] }));
+    const hosts = loadExcludeHosts([f1, f2]);
+    expect([...hosts].sort()).toEqual(["two.example", "www.one.example"]);
+    const ranked = parseRanked("1,one.example\n2,two.example\n3,three.example\n");
+    const { order, excluded } = buildDrawOrder({ ranked, excludeHosts: hosts, seed: 7 });
+    expect(excluded).toBe(2);
+    expect(order.map((s) => s.domain)).toEqual(["three.example"]);
+  });
+
+  it("throws on a missing exclude file rather than silently excluding nothing", () => {
+    expect(() => loadExcludeHosts(["/nonexistent/exclude.json"])).toThrow();
   });
 });

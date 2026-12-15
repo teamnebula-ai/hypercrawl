@@ -2,7 +2,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
-import { WebSocketServer, type WebSocket } from "ws";
+import type { WebSocket } from "ws";
+import { wsModule } from "./lazy-deps.js";
 import { nanoid } from "nanoid";
 import { z } from "zod";
 import { normalizeLinkedInReadUrl, PageReadResultSchema, ResponseSchema, type PageReadResult } from "./protocol.js";
@@ -70,7 +71,7 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
   const token = Buffer.from(`Bearer ${config.token}`);
   const server = createServer();
   const sockets = new Set<import("node:net").Socket>();
-  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WIRE_BYTES });
+  const wss = new (wsModule().WebSocketServer)({ noServer: true, maxPayload: MAX_WIRE_BYTES });
   let current: WebSocket | undefined;
   let heartbeatId: string | undefined;
   let closing = false;

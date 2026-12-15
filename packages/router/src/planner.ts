@@ -8,13 +8,17 @@
  *  - verb: call one verb with args. `forEach: {$ref}` runs it once per item of
  *    an earlier step's output, and `{$item: "path"}` reads the current item.
  *  - compute: a pure transform the caller applies to an earlier output
- *    (pick fields, rank by a field, collect).
+ *    (pick fields, rank by a field, collect, filter). filter keeps the items for
+ *    which every declarative predicate holds (field equals / notEquals / contains /
+ *    matches a glob / notUrl, on a field path or the item itself), then the first
+ *    `limit`. No code: the predicates are data, and filterItems is the reference.
  *  - caller_input: a value only the caller supplies. The draft of a post is
  *    one: the caller's own LLM writes it; HyperCrawl never generates it.
  *
  * Arg values are JSON literals or references: `{$ref: "step.path"}` (an earlier
- * step's output), `{$item: "path"}` (the forEach item), `{$input: "name"}` (an
- * earlier caller_input). validatePlan enforces with zod that ids are unique,
+ * step's output), `{$item: "path"}` (the forEach item; `{$item: "."}` is the item
+ * itself, which is how a list of plain strings such as map's `urls` is iterated),
+ * `{$input: "name"}` (an earlier caller_input). validatePlan enforces with zod that ids are unique,
  * every reference points to an EARLIER step, $item is used only under forEach,
  * act content (text, body, title... at any depth) comes from the caller or a
  * literal, every action is a literal the verb has (PLAN_VERB_ACTIONS mirrors the
@@ -96,16 +100,39 @@ const VerbStep = z.object({
   forEach: RefSchema.optional(),
 }).strict();
 
+const Scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+const PredicateField = { field: z.string().min(1).optional() };
+/**
+ * One filter predicate, on `field` (a dotted path into an object item) or, without
+ * field, on the item itself. Strict objects of literals: no references, no code.
+ *  - equals / notEquals: strict equality with a literal;
+ *  - contains: case-insensitive substring of a string value (or an array holding the value);
+ *  - matches: case-insensitive glob over a string value (`*` any run, `?` one character);
+ *  - notUrl: the value is not this URL (host case, a trailing slash and the fragment ignored).
+ * A missing field fails every predicate.
+ */
+export const PredicateSchema = z.union([
+  z.object({ ...PredicateField, equals: Scalar }).strict(),
+  z.object({ ...PredicateField, notEquals: Scalar }).strict(),
+  z.object({ ...PredicateField, contains: z.string().min(1) }).strict(),
+  z.object({ ...PredicateField, matches: z.string().min(1).max(500) }).strict(),
+  z.object({ ...PredicateField, notUrl: z.string().min(1) }).strict(),
+]);
+export type Predicate = z.infer<typeof PredicateSchema>;
+
 const ComputeStep = z.object({
   ...base,
   kind: z.literal("compute"),
-  op: z.enum(["pick", "rank", "collect"]),
+  op: z.enum(["pick", "rank", "collect", "filter"]),
   input: RefSchema,
   /** pick: fields to keep (the item url is always kept, to join with read). */
   fields: z.array(z.string().min(1)).optional(),
   /** rank: field to order by. */
   by: z.string().min(1).optional(),
   order: z.enum(["asc", "desc"]).optional(),
+  /** filter: predicates that must all hold. */
+  where: z.array(PredicateSchema).optional(),
+  /** rank, filter: keep the first N. */
   limit: z.number().int().positive().optional(),
 }).strict();
 
@@ -233,6 +260,8 @@ export const PlanSchema = z.object({
       earlier(step.input.$ref, "input");
       if (step.op === "rank" && !step.by) issue("rank needs by", "by");
       if (step.op === "pick" && !step.fields?.length) issue("pick needs fields", "fields");
+      if (step.op === "filter" && !step.where?.length && step.limit === undefined) issue("filter needs where or limit", "where");
+      if (step.op !== "filter" && step.where !== undefined) issue("where applies to filter only", "where");
     } else {
       inputs.add(step.name);
     }
@@ -247,6 +276,86 @@ export function validatePlan(plan: unknown): PlanValidation {
   const r = PlanSchema.safeParse(plan);
   if (r.success) return { ok: true, plan: r.data };
   return { ok: false, errors: r.error.issues.map((i) => `${i.path.join(".") || "plan"}: ${i.message}`) };
+}
+
+/**
+ * The value at `path` in a forEach item: "." is the item itself (a string URL from map,
+ * or a whole object); any other path walks object keys and numeric array indexes.
+ * Undefined when a hop is missing or the item is not an object.
+ */
+export function itemAt(item: unknown, path: string): unknown {
+  if (path === ".") return item;
+  let v = item;
+  for (const seg of path.split(".")) {
+    if (v === null || typeof v !== "object") return undefined;
+    v = Array.isArray(v) && /^\d+$/.test(seg) ? v[Number(seg)] : (v as Record<string, unknown>)[seg];
+  }
+  return v;
+}
+
+/** A URL in one spelling: lower-case host (URL does it), no fragment, no trailing slash. */
+function sameUrlKey(v: string): string {
+  try {
+    const u = new URL(v.trim());
+    u.hash = "";
+    const s = u.toString();
+    return s.endsWith("/") ? s.slice(0, -1) : s;
+  } catch {
+    return v.trim().replace(/\/+$/, "");
+  }
+}
+
+/**
+ * Glob match (`*` any run, `?` one character), case-insensitive, in linear time per
+ * star (the classic two-pointer walk with one backtrack point, so no catastrophic backtracking).
+ */
+function globMatch(text: string, pattern: string): boolean {
+  const t = text.toLowerCase();
+  const p = pattern.toLowerCase();
+  let ti = 0;
+  let pi = 0;
+  let star = -1;
+  let mark = 0;
+  while (ti < t.length) {
+    if (pi < p.length && (p[pi] === "?" || p[pi] === t[ti])) {
+      ti++;
+      pi++;
+    } else if (pi < p.length && p[pi] === "*") {
+      star = pi++;
+      mark = ti;
+    } else if (star >= 0) {
+      pi = star + 1;
+      ti = ++mark;
+    } else return false;
+  }
+  while (pi < p.length && p[pi] === "*") pi++;
+  return pi === p.length;
+}
+
+function holds(item: unknown, pred: Predicate): boolean {
+  const v = pred.field === undefined ? item : itemAt(item, pred.field);
+  if (v === undefined) return false;
+  if ("equals" in pred) return v === pred.equals;
+  if ("notEquals" in pred) return v !== pred.notEquals;
+  if ("contains" in pred) {
+    if (typeof v === "string") return v.toLowerCase().includes(pred.contains.toLowerCase());
+    return Array.isArray(v) && v.includes(pred.contains);
+  }
+  if ("matches" in pred) return typeof v === "string" && globMatch(v, pred.matches);
+  return typeof v !== "string" || sameUrlKey(v) !== sameUrlKey(pred.notUrl);
+}
+
+/** The filter compute op: items for which every predicate holds, then the first `limit`. */
+export function filterItems<T>(items: readonly T[], where: readonly Predicate[] = [], limit?: number): T[] {
+  const kept = items.filter((x) => where.every((p) => holds(x, p)));
+  return limit === undefined ? kept : kept.slice(0, limit);
+}
+
+/** Join plans (each usually a template's) into one plan, validated as a whole. Throws on any error. */
+export function chainPlans(template: string, plans: readonly Plan[]): Plan {
+  const r = validatePlan({ template, version: 1, steps: plans.flatMap((p) => p.steps) });
+  if (!r.ok) throw new Error(`${template}: invalid plan: ${r.errors.join("; ")}`);
+  return r.plan;
 }
 
 export interface PlanTemplate<P extends z.ZodType = z.ZodType> {
@@ -280,6 +389,115 @@ const NichePostParams = z.object({
   idempotencyKey: z.string().min(1).max(200).optional(),
 }).strict();
 
+/** A JSON literal with no $-keys: template params never carry references. */
+type Literal = string | number | boolean | null | Literal[] | { [key: string]: Literal };
+const LiteralSchema: z.ZodType<Literal> = z.lazy(() =>
+  z.union([z.string(), z.number(), z.boolean(), z.null(), z.array(LiteralSchema), z.record(PlainKey, LiteralSchema)]),
+);
+const LiteralInputs = z.record(PlainKey, LiteralSchema);
+
+const SinglePageReadParams = z.object({
+  url: z.string().url(),
+  /** read: markdown only. data: structured data only. both (default). */
+  want: z.enum(["read", "data", "both"]).default("both"),
+  /** A substring expected in the data (passed to the data verb). */
+  needle: z.string().min(1).optional(),
+  /** Anonymous HTTP GET only, for the read step. */
+  public: z.boolean().optional(),
+}).strict();
+
+const ScriptFields = {
+  /** The site the script runs on: the browser opens here and the script is authored here. */
+  siteUrl: z.string().url(),
+  scriptId: z.string().min(1),
+  /** Literal inputs for the run (no references: a committing step takes only caller values and literals). */
+  inputs: LiteralInputs.default({}),
+  /** Inputs for authoring (e.g. the status URL a reply script is authored against). */
+  authorInputs: LiteralInputs.optional(),
+  /** false: run a script authored earlier (no author step). */
+  author: z.boolean().default(true),
+  /** The input the caller's draft fills (a caller_input step "draft" runs first). */
+  draftInput: z.string().regex(/^[^$]/).optional(),
+};
+const ActionScriptParams = z.object({
+  ...ScriptFields,
+  /** false (default): dry run only. true: one commit after the dry run, with idempotencyKey. */
+  confirm: z.boolean().default(false),
+  idempotencyKey: z.string().min(1).max(200).optional(),
+}).strict();
+
+const FindParams = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("map"), url: z.string().url(), includePaths: z.array(z.string()).optional(),
+    maxPages: z.number().int().min(1).max(500).optional(),
+  }).strict(),
+  z.object({ action: z.literal("search"), query: z.string().trim().min(1), maxResults: z.number().int().min(1).max(50).optional() }).strict(),
+  z.object({ action: z.literal("platform"), platform: z.string().min(1), query: z.string().trim().min(1), limit: z.number().int().min(1).max(100).optional() }).strict(),
+]);
+const FindReadDataActParams = z.object({
+  find: FindParams,
+  /** Extra predicates over the found items (map: the seed is always dropped). */
+  where: z.array(PredicateSchema).optional(),
+  /** How many found items to read (default 1, the first that passes the filter). */
+  pick: z.number().int().min(1).max(25).default(1),
+  act: z.object({ ...ScriptFields, draftInput: z.string().regex(/^[^$]/) }).strict(),
+  confirm: z.boolean().default(false),
+  idempotencyKey: z.string().min(1).max(200).optional(),
+}).strict();
+
+type ScriptParams = z.infer<typeof ActionScriptParams>;
+
+/** [draft] -> open a browser -> [caller: sessionId] -> author -> dry run -> [commit] -> close. */
+function scriptSteps(p: ScriptParams): PlanStep[] {
+  const sid = { $input: "sessionId" };
+  const inputs: Record<string, ArgValue> = { ...(p.inputs as Record<string, ArgValue>) };
+  if (p.draftInput) inputs[p.draftInput] = { $input: "draft" };
+  const steps: PlanStep[] = [];
+  if (p.draftInput) {
+    steps.push({
+      id: "draft", kind: "caller_input", name: "draft", source: "caller", dependsOn: [],
+      description: `The caller writes the ${p.draftInput} input from the earlier outputs. HyperCrawl never writes it.`,
+    });
+  }
+  steps.push(
+    {
+      id: "open", kind: "verb", verb: "hypercrawl_session", dependsOn: [],
+      description: "Open a browser session on the site.", args: { action: "open", url: p.siteUrl },
+    },
+    {
+      id: "session", kind: "caller_input", name: "sessionId", source: "caller", dependsOn: ["open"],
+      description: "The sessionId the open step returned. The caller passes it on: a committing step may not reference an earlier step's output.",
+    },
+  );
+  if (p.author) {
+    steps.push({
+      id: "author", kind: "verb", verb: "hypercrawl_act", dependsOn: ["session"],
+      description: `Author ${p.scriptId} on this site.`,
+      args: { action: "script", sessionId: sid, scriptId: p.scriptId, author: true, url: p.siteUrl, inputs: (p.authorInputs ?? {}) as Record<string, ArgValue> },
+    });
+  }
+  steps.push({
+    id: "dry", kind: "verb", verb: "hypercrawl_act", dependsOn: ["session"],
+    description: "Dry run: the script stops before its irreversible step.",
+    args: { action: "script", sessionId: sid, scriptId: p.scriptId, inputs },
+  });
+  if (p.confirm) {
+    steps.push({
+      id: "commit", kind: "verb", verb: "hypercrawl_act", dependsOn: ["dry"],
+      description: "Commit, once (the idempotencyKey makes a retry replay the first result).",
+      args: {
+        action: "script", sessionId: sid, scriptId: p.scriptId, inputs, confirm: true,
+        ...(p.idempotencyKey ? { idempotencyKey: p.idempotencyKey } : {}),
+      },
+    });
+  }
+  steps.push({
+    id: "close", kind: "verb", verb: "hypercrawl_session", dependsOn: ["session"],
+    description: "Close the browser.", args: { action: "close", sessionId: sid },
+  });
+  return steps;
+}
+
 const SiteRecordsParams = z.object({
   url: z.string().url(),
   limit: z.number().int().min(1).max(500).default(50),
@@ -304,12 +522,12 @@ export const PLAN_TEMPLATES = {
           args: { action: "platform", platform: p.platform, query: p.niche, limit: p.limit },
         },
         {
-          id: "read", kind: "verb", verb: "hypercrawl_read", dependsOn: ["find"], forEach: { $ref: "find.results" },
+          id: "read", kind: "verb", verb: "hypercrawl_read", dependsOn: ["find"], forEach: { $ref: "find.records" },
           description: "Read each post.",
           args: { url: { $item: "url" } },
         },
         {
-          id: "data", kind: "verb", verb: "hypercrawl_data", dependsOn: ["find"], forEach: { $ref: "find.results" },
+          id: "data", kind: "verb", verb: "hypercrawl_data", dependsOn: ["find"], forEach: { $ref: "find.records" },
           description: "Structured data for each post (engagement counts).",
           args: { action: "get", url: { $item: "url" } },
         },
@@ -341,7 +559,9 @@ export const PLAN_TEMPLATES = {
   }),
   site_records: template({
     id: "site_records",
-    description: "Map a site's URLs, read structured data from each page, collect the records.",
+    description:
+      "Map a site's URLs, read structured data from each page, collect the records. map lists plain URL " +
+      "strings, so each is read with {$item: \".\"}; with includePaths the seed (which map always lists first) is filtered out.",
     params: SiteRecordsParams,
     build: (p): Plan => ({
       template: "site_records",
@@ -352,10 +572,17 @@ export const PLAN_TEMPLATES = {
           description: "List the site's URLs.",
           args: { action: "map", url: p.url, maxPages: p.limit, ...(p.includePaths ? { includePaths: p.includePaths } : {}) },
         },
+        ...(p.includePaths
+          ? [{
+            id: "pages", kind: "compute", op: "filter", dependsOn: ["map"], input: { $ref: "map.urls" }, where: [{ notUrl: p.url }],
+            description: "Drop the seed: map lists it first even when includePaths excludes it.",
+          } satisfies PlanStep]
+          : []),
         {
-          id: "data", kind: "verb", verb: "hypercrawl_data", dependsOn: ["map"], forEach: { $ref: "map.urls" },
+          id: "data", kind: "verb", verb: "hypercrawl_data", dependsOn: [p.includePaths ? "pages" : "map"],
+          forEach: { $ref: p.includePaths ? "pages" : "map.urls" },
           description: "Structured data for each page.",
-          args: { action: "get", url: { $item: "url" } },
+          args: { action: "get", url: { $item: "." } },
         },
         {
           id: "collect", kind: "compute", op: "collect", dependsOn: ["data"], input: { $ref: "data" },
@@ -363,6 +590,77 @@ export const PLAN_TEMPLATES = {
         },
       ],
     }),
+  }),
+  single_page_read: template({
+    id: "single_page_read",
+    description:
+      "Read one page: markdown (read), structured data (data) or both. The read mode and data action are left " +
+      "to the caller's router (data defaults to get).",
+    params: SinglePageReadParams,
+    build: (p): Plan => ({
+      template: "single_page_read",
+      version: 1,
+      steps: [
+        ...(p.want !== "data"
+          ? [{
+            id: "read", kind: "verb", verb: "hypercrawl_read", dependsOn: [], description: "Read the page as markdown.",
+            args: { url: p.url, ...(p.public !== undefined ? { public: p.public } : {}) },
+          } satisfies PlanStep]
+          : []),
+        ...(p.want !== "read"
+          ? [{
+            id: "data", kind: "verb", verb: "hypercrawl_data", dependsOn: [], description: "Structured data for the page.",
+            args: { url: p.url, ...(p.needle ? { needle: p.needle } : {}) },
+          } satisfies PlanStep]
+          : []),
+      ],
+    }),
+  }),
+  action_script: template({
+    id: "action_script",
+    description:
+      "Run one action script: open a browser, author the script on the site, dry run, then (confirm:true with an " +
+      "idempotencyKey) commit once, and close. Inputs are literals; draftInput fills one input from a caller_input.",
+    params: ActionScriptParams,
+    build: (p): Plan => ({ template: "action_script", version: 1, steps: scriptSteps(p) }),
+  }),
+  find_read_data_act: template({
+    id: "find_read_data_act",
+    description:
+      "Find (map, search or platform) -> filter (map: not the seed) to the first `pick` -> read -> data -> " +
+      "[caller writes the draft] -> action script (dry run, then commit on confirm:true).",
+    params: FindReadDataActParams,
+    build: (p): Plan => {
+      const f = p.find;
+      const findArgs: Record<string, ArgValue> =
+        f.action === "map"
+          ? { action: "map", url: f.url, ...(f.includePaths ? { includePaths: f.includePaths } : {}), ...(f.maxPages ? { maxPages: f.maxPages } : {}) }
+          : f.action === "search"
+            ? { action: "search", query: f.query, ...(f.maxResults ? { maxResults: f.maxResults } : {}) }
+            : { action: "platform", platform: f.platform, query: f.query, ...(f.limit ? { limit: f.limit } : {}) };
+      const list = f.action === "map" ? "urls" : f.action === "search" ? "results" : "records";
+      // map lists plain URL strings; search results and platform records are objects with a url.
+      const urlOf = f.action === "map" ? "." : "url";
+      const where: Predicate[] = [...(f.action === "map" ? [{ notUrl: f.url }] : []), ...(p.where ?? [])];
+      const one = p.pick === 1;
+      const url = (): ArgValue => (one ? { $ref: urlOf === "." ? "target.0" : "target.0.url" } : { $item: urlOf });
+      const each = one ? {} : { forEach: { $ref: "target" } };
+      return {
+        template: "find_read_data_act",
+        version: 1,
+        steps: [
+          { id: "find", kind: "verb", verb: "hypercrawl_find", dependsOn: [], description: `Find candidates (${f.action}).`, args: findArgs },
+          {
+            id: "target", kind: "compute", op: "filter", dependsOn: ["find"], input: { $ref: `find.${list}` }, limit: p.pick,
+            ...(where.length ? { where } : {}),
+            description: f.action === "map" ? "Drop the seed (map lists it first), keep the first match." : "Keep the first match.",
+          },
+          { id: "read", kind: "verb", verb: "hypercrawl_read", dependsOn: ["target"], description: "Read the target page.", args: { url: url() }, ...each },
+          { id: "data", kind: "verb", verb: "hypercrawl_data", dependsOn: ["target"], description: "Structured data for the target page.", args: { url: url() }, ...each },
+          ...scriptSteps({ ...p.act, confirm: p.confirm, ...(p.idempotencyKey ? { idempotencyKey: p.idempotencyKey } : {}) }),
+        ],
+      };
+    },
   }),
 } as const;
 

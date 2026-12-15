@@ -15,7 +15,9 @@
  * so drizzle-kit emits `TO hypercrawl_app` in CREATE POLICY statements.
  */
 
-import { pgRole } from "drizzle-orm/pg-core";
+import { pgCore } from "./orm";
+
+const { pgRole } = pgCore;
 
 /** Service role: bypasses RLS, used by background jobs + migrations. */
 export const hypercrawlService = pgRole("hypercrawl_service").existing();

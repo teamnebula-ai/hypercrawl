@@ -211,6 +211,20 @@
       "when": 1797210421697,
       "tag": "0029_route_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797269760721,
+      "tag": "0030_authored_scripts",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797273360721,
+      "tag": "0031_authored_scripts_host",
+      "breakpoints": true
     }
   ]
 }

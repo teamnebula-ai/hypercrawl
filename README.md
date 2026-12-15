@@ -2,11 +2,16 @@
 
 ## HyperCrawl 10x upgrade
 
-The default MCP tools now group operations into eight verbs and keep
-`hypercrawl_linkedin_read`. Clients using individual tool names need
-`HYPERCRAWL_TOOLSETS=legacy` or `all`. Model-backed tools require both
-`HYPERCRAWL_LLM=1` and a configured provider. Review migrations 0027–0029
-and tenant policies before rollout. See [usage](docs/USAGE.md) for the new names.
+The new default MCP surface groups tools into eight verbs and keeps
+`hypercrawl_linkedin_read`. For clients that still use individual tool names,
+set `HYPERCRAWL_TOOLSETS=legacy` or `all` before rollout. Model-backed tools
+require both `HYPERCRAWL_LLM=1` and a configured provider. Review migrations
+0027–0031 and the tenant policies before enabling the new database features.
+
+See the [upgrade guide](docs/USAGE.md), [architecture](docs/ARCHITECTURE.md),
+[upstream benchmarks](docs/prd/README.md) and [configuration](docs/CONFIG.md).
+The benchmark results describe upstream runs. The deployment instructions
+below apply to Team Nebula.
 
 Self-hosted, cookie-aware web-automation engine. Turns any website into callable MCP tools
 (DOM-selector based), runs them headlessly with stealth on our own servers, and pulls live

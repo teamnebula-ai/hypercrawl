@@ -150,7 +150,7 @@ export function armEnv(base: Env, url: string, dbUrl: string): Env {
 }
 
 // ---------------------------------------------------------------------------------------------
-// HyperCrawl arms (A-main, B-branch)
+// HyperCrawl arms (A-main, B-branch, D-variant)
 
 export interface McpCall {
   isError: boolean;
@@ -165,7 +165,7 @@ export interface McpSession {
 }
 
 export interface McpArmConfig {
-  name: "A-main" | "B-branch";
+  name: "A-main" | "B-branch" | "D-variant";
   /** The checkout the server is run from. */
   root: string;
   dbUrl: string;

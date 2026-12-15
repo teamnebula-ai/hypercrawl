@@ -3,6 +3,7 @@
  *
  *   npx tsx bench/exp/h2h/run.ts --driver router --out <dir> [--gold <dev gold.json>] [--db <postgres url>]
  *     [--kinds read,action,workflow] [--limit n] [--concurrency 6] [--fixture-concurrency 2] [--router v0|v1] [--report-only]
+ *     [--block-scoring browser-readable]   (adds a secondary block scoring to read rows and the report; primary unchanged)
  *   ANTHROPIC_API_KEY=... npx tsx bench/exp/h2h/run.ts --driver llm --max-usd 10 --out <dir> [...same]
  *
  * One fresh hypercrawl-mcp server per task (default toolset: the 8 verbs) for both
@@ -18,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { MemoryRouteLogStore, type RouterVersion } from "@hypercrawl/router";
 import { loadGold } from "../live-run.js";
+import { BLOCK_SCORINGS, type BlockScoring } from "../score.js";
 import type { ExpGold } from "../types.js";
 import { actionEnv, workflowEnv, type TaskEnv } from "./fixtures.js";
 import { gradeAction, gradeRead, gradeWorkflow, type Grade } from "./grade.js";
@@ -27,6 +29,7 @@ import { renderReport, type TaskRow } from "./report.js";
 import { runRouterTask } from "./router-driver.js";
 import { RecordingSession, openToolSession } from "./session.js";
 import { actionTasks, selectReadTasks, workflowTasks, type Task, type TaskKind } from "./tasks.js";
+import { isHoldoutPath } from "../seal.js";
 
 const MAX_READ_CONCURRENCY = 6;
 
@@ -43,6 +46,8 @@ export interface RunArgs {
   maxUsd?: number;
   timeoutMs: number;
   reportOnly: boolean;
+  /** strict (default): primary only. browser-readable: also grade read rows under that secondary block rule. */
+  blockScoring: BlockScoring;
 }
 
 export function parseRunArgs(argv: string[]): RunArgs {
@@ -52,19 +57,22 @@ export function parseRunArgs(argv: string[]): RunArgs {
       driver: { type: "string" }, out: { type: "string" }, gold: { type: "string" }, db: { type: "string" },
       kinds: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" },
       "fixture-concurrency": { type: "string" }, "report-only": { type: "boolean" }, router: { type: "string" }, "max-usd": { type: "string" }, "timeout-ms": { type: "string" },
+      "block-scoring": { type: "string" },
     },
   });
   const driver = values.driver;
   if (driver !== "router" && driver !== "llm") throw new Error("--driver must be router or llm");
   if (!values.out) throw new Error("--out is required");
   const gold = values.gold ?? join(homedir(), "Stash/hypercrawl-exp/dev/gold.json");
-  if (/(^|\/)holdout(\/|$)/.test(resolve(gold))) throw new Error("--gold: the head-to-head uses dev data only, never holdout");
+  if (isHoldoutPath(resolve(gold))) throw new Error("--gold: the head-to-head uses dev data only, never holdout");
   const kinds = (values.kinds ?? "read,action,workflow").split(",").map((s) => s.trim()) as TaskKind[];
   for (const k of kinds) if (!["read", "action", "workflow"].includes(k)) throw new Error(`unknown kind ${k}`);
   const concurrency = Number(values.concurrency ?? MAX_READ_CONCURRENCY);
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_READ_CONCURRENCY) throw new Error(`--concurrency must be 1-${MAX_READ_CONCURRENCY}`);
   const router = (values.router ?? "v0") as RouterVersion;
   if (router !== "v0" && router !== "v1") throw new Error("--router must be v0 or v1");
+  const blockScoring = (values["block-scoring"] ?? "strict") as BlockScoring;
+  if (!BLOCK_SCORINGS.includes(blockScoring)) throw new Error(`--block-scoring must be one of ${BLOCK_SCORINGS.join(", ")}`);
   let maxUsd: number | undefined;
   if (driver === "llm" && values["report-only"] !== true) {
     maxUsd = Number(values["max-usd"]);
@@ -76,6 +84,7 @@ export function parseRunArgs(argv: string[]): RunArgs {
     concurrency, fixtureConcurrency: Number(values["fixture-concurrency"] ?? 2), router,
     ...(maxUsd !== undefined ? { maxUsd } : {}),
     timeoutMs: Number(values["timeout-ms"] ?? 240_000),
+    blockScoring,
     reportOnly: values["report-only"] === true,
   };
 }
@@ -87,12 +96,13 @@ interface Row extends TaskRow {
   at: string;
 }
 
-function toRow(task: Task, o: DriverOutcome, g: Grade, ran: boolean): Row {
+function toRow(task: Task, o: DriverOutcome, g: Grade, ran: boolean, secondary?: TaskRow["secondary"]): Row {
   return {
     driver: o.driver, taskId: task.id, kind: task.kind, ran, success: ran && g.success, confidentWrong: ran && g.confidentWrong,
     latencyMs: o.latencyMs, toolCalls: o.toolCalls, tokens: o.tokens, usd: o.usd, why: g.why,
     ...(o.error ? { error: o.error.slice(0, 500) } : {}), ...(o.plan ? { plan: o.plan } : {}),
     claim: o.claim, calls: o.calls,
+    ...(secondary ? { secondary } : {}),
     ...(o.armResult ? {
       read: {
         blocked: o.armResult.blocked, markdownChars: o.armResult.markdown?.length ?? null,
@@ -129,12 +139,15 @@ export function coverageNotes(rows: TaskRow[]): string[] {
   const gaps = r.filter((x) => x.plan?.gap);
   const choices = r.flatMap((x) => x.plan?.decisions ?? []);
   const routed = choices.filter((d) => /\/\d+\)/.test(d));
+  const byTemplate = new Map<string, number>();
+  for (const x of tpl) byTemplate.set(x.plan!.templateId ?? "?", (byTemplate.get(x.plan!.templateId ?? "?") ?? 0) + 1);
+  const counts = [...byTemplate].sort((a, b) => b[1] - a[1]).map(([id, n]) => `${id} ${n}`).join(", ") || "none";
   const notes = [
-    `Router driver plans: ${tpl.length}/${r.length} tasks from a planner template (${[...new Set(tpl.map((x) => x.plan!.templateId))].join(", ") || "none"}); ` +
-      `${r.length - tpl.length} from plans written in bench code and checked by validatePlan (the planner has no template for single-page reads, single action scripts or the find->read->data->act shapes).`,
-    "Plans written in bench code lean on two things the planner cannot express: (1) it has no filter op, so the workflows read `map.urls.1` " +
-      "(hypercrawl_map lists the seed first even when includePaths excludes it); (2) a committing act step may not reference an earlier step's " +
-      "output, so the browser sessionId reaches the act steps as a caller_input the executor fills from the open step.",
+    `Router driver plans: ${tpl.length}/${r.length} tasks from planner templates (${counts}); ` +
+      `${r.length - tpl.length} from plans written in bench code and checked by validatePlan.`,
+    "Workflow plans pick the product page with the planner's filter op (map lists the seed first; the filter drops it), and site_records " +
+      "iterates map's plain URL strings with {$item: \".\"}. A committing act step still may not reference an earlier step's output, so the " +
+      "browser sessionId reaches the act steps as a caller_input the executor fills from the open step.",
     `Router choices with more than one candidate: ${routed.length} (read:public vs read:page, data:get vs data:acquire); every other step had one candidate (the plan fixed it).`,
   ];
   for (const g of gaps) notes.push(`GAP ${g.taskId}: ${g.plan!.gap!.replace(/\s+/g, " ").slice(0, 400)}`);
@@ -231,7 +244,12 @@ async function main(): Promise<void> {
       else g = gradeWorkflow(task, env!.truth(), o.claim);
       const ran = !o.budgetExceeded;
       if (o.budgetExceeded) stopped = true;
-      const row = toRow(task, o, g, ran);
+      let secondary: TaskRow["secondary"];
+      if (task.kind === "read" && args.blockScoring !== "strict") {
+        const s = gradeRead(golds.get(task.goldPageId)!, o.armResult!, { blockScoring: args.blockScoring });
+        secondary = { blockScoring: args.blockScoring, success: s.success, confidentWrong: s.confidentWrong, why: s.why };
+      }
+      const row = toRow(task, o, g, ran, secondary);
       appendFileSync(file, JSON.stringify(row) + "\n");
       console.log(`${args.driver} ${task.id}: ${row.success ? "OK" : "FAIL"}${row.confidentWrong ? " (confident-wrong)" : ""} ${(row.latencyMs / 1000).toFixed(1)}s ${row.toolCalls} calls${row.error ? ` [${row.error.slice(0, 120)}]` : ""}`);
     } catch (e) {

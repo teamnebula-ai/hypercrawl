@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio";
+import { cheerioLoad } from "./lazy-deps.js";
 import { isLinkedInJobUrl } from "./protocol.js";
 
 const COMPANY_PATH = /^\/company\/([\w-]+)\/?$/;
@@ -70,7 +70,7 @@ function externalApply(href: string | undefined, depth = 0): string {
  * Missing fields stay empty. Returns null when the page has no job title.
  */
 export function extractLinkedInJob(html: string): LinkedInJob | null {
-  const $ = cheerio.load(html);
+  const $ = cheerioLoad(html);
   const titles = $("h1").toArray().map(el => clean($(el).text())).filter(title => title && !/^(?:search|jobs|linkedin)$/i.test(title));
   const title = (titles[0] ?? "").slice(0, 300);
   if (!title) return null;

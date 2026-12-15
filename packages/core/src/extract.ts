@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio";
+import * as cheerio from "./cheerio.js";
 import type { CheerioAPI } from "cheerio";
 import type { SelectorSet, Template, ToolDef } from "@hypercrawl/shared";
 import { resolveSelector } from "./selector.js";

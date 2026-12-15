@@ -953,6 +953,19 @@ describe("crawl envelope (TMN-1813)", () => {
     expect(classifyCrawlBody(article)?.code).not.toBe("UNREACHABLE");
   });
 
+  it("keeps a prose-rich 200 page whose whole h1 is a bare 404 heading as content (review: soft-404 h1 false positive)", () => {
+    const prose = "<p>" + "The 404 status code means the server cannot find the requested resource for this request. ".repeat(4) + "</p>";
+    for (const h1 of ["404 Not Found", "404", "Error 404", "Not Found"]) {
+      const page = `<html><head><title>Reference docs</title></head><body><main><h1>${h1}</h1>${prose.repeat(6)}</main></body></html>`;
+      expect(classifyCrawlBody(page, { status: 200 })).toBeUndefined();
+    }
+  });
+
+  it("does not let an h1 inside an HTML comment or template decide a soft-404", () => {
+    const page = `<html><head><title>Shop</title></head><body><!-- <h1>Page not found</h1> --><template><h1>Page not found</h1></template><main><h1>Blue mug</h1><p>Stoneware mug, 350 ml.</p></main></body></html>`;
+    expect(classifyCrawlBody(page, { status: 200 })).toBeUndefined();
+  });
+
   it("does not read a server-error marker that only sits in a script", () => {
     const page = `<html><head><title>Docs</title><script>window.__I18N__={"err":"Something went wrong on our end. Please try again."}</script></head><body><h1>Docs</h1><p>Welcome to the docs. Read the getting started guide to set up your first project.</p></body></html>`;
     expect(classifyCrawlBody(page, { status: 200 })?.code).not.toBe("UNREACHABLE");

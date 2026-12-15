@@ -20,21 +20,97 @@
  * `createDriver`. It is a pure translation layer over one page.
  */
 
-import type { Locator, Page } from "playwright";
+import type { Locator, Page, Request } from "playwright";
 import type { DriverHandle, MouseButton, NavigationResponseInfo } from "@hypercrawl/core";
 import type { WaitUntil } from "@hypercrawl/core";
 import type { AriaCapablePage, HumanHandle } from "./driver.js";
-import { ACTIONABLE_AT, CARET_TO_END } from "./human-dom.js";
+import { ACTIONABLE_AT, CARET_TO_END, PRESS_RECT, TARGET_STATE } from "./human-dom.js";
+
+/** Ref-step probes (HYPERCRAWL_SNAPSHOT) wait this long for the element, not Playwright's 30 s. */
+const PROBE_TIMEOUT_MS = 1500;
+
+/** The network is idle once no request has been in flight for this long (as Puppeteer's idleTime). */
+const NETWORK_IDLE_MS = 500;
+const NETWORK_POLL_MS = 50;
+
+/** In-flight requests of one page, counted live (Playwright's "networkidle" load state fires once per document). */
+interface NetworkTracker {
+  inFlight: Set<Request>;
+  /** When the in-flight set last changed. */
+  lastActivity: number;
+  closed: boolean;
+}
+
+/** One tracker per page, shared by every adapter over it; its listeners come off when the page closes. */
+const trackers = new WeakMap<Page, NetworkTracker>();
+
+function networkTracker(page: Page): NetworkTracker | undefined {
+  const known = trackers.get(page);
+  if (known) return known;
+  if (typeof (page as { on?: unknown }).on !== "function" || typeof (page as { off?: unknown }).off !== "function") return undefined;
+  const t: NetworkTracker = { inFlight: new Set(), lastActivity: Date.now(), closed: false };
+  const started = (r: Request) => {
+    t.inFlight.add(r);
+    t.lastActivity = Date.now();
+  };
+  const ended = (r: Request) => {
+    if (t.inFlight.delete(r)) t.lastActivity = Date.now();
+  };
+  const close = () => {
+    t.closed = true;
+    t.inFlight.clear();
+    page.off("request", started);
+    page.off("requestfinished", ended);
+    page.off("requestfailed", ended);
+    page.off("close", close);
+    trackers.delete(page);
+  };
+  page.on("request", started);
+  page.on("requestfinished", ended);
+  page.on("requestfailed", ended);
+  page.on("close", close);
+  trackers.set(page, t);
+  return t;
+}
+
+/** True once no request has been in flight for NETWORK_IDLE_MS, within `timeoutMs`; false otherwise. */
+async function waitForLiveNetworkIdle(t: NetworkTracker, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (t.closed) return false;
+    const now = Date.now();
+    if (t.inFlight.size === 0 && now - t.lastActivity >= NETWORK_IDLE_MS) return true;
+    if (now >= deadline) return false;
+    await new Promise((r) => setTimeout(r, Math.min(NETWORK_POLL_MS, Math.max(1, deadline - now))));
+  }
+}
 
 /** Wrap a resolved Playwright Locator as a backend-neutral DriverHandle. */
 function handleFor(loc: Locator): HumanHandle {
   return {
     // Human-pacer primitives: the element's viewport box, bring it on screen, focus.
-    boundingBox: () => loc.boundingBox(),
+    boundingBox: async () => {
+      const box = await loc.boundingBox();
+      if (!box) return box;
+      // A wrapped inline element: press its widest line box, not the box spanning the lines.
+      let r: { dx: number; dy: number; width: number; height: number } | null = null;
+      try {
+        r = await loc.evaluate(PRESS_RECT);
+      } catch {
+        r = null;
+      }
+      return r ? { x: box.x + r.dx, y: box.y + r.dy, width: r.width, height: r.height } : box;
+    },
     scrollIntoView: () => loc.scrollIntoViewIfNeeded(),
     focus: () => loc.focus(),
     actionable: (fx: number, fy: number) => loc.evaluate(ACTIONABLE_AT, [fx, fy] as [number, number]),
     caretToEnd: () => loc.evaluate(CARET_TO_END),
+    // Ref-step probes and select (HYPERCRAWL_SNAPSHOT); short timeouts so a stale ref fails fast.
+    state: (scroll: boolean) => loc.evaluate(TARGET_STATE, scroll, { timeout: PROBE_TIMEOUT_MS }),
+    hitTest: () => loc.evaluate(ACTIONABLE_AT, [0.5, 0.5] as [number, number], { timeout: PROBE_TIMEOUT_MS }),
+    selectOption: async (value: string) => {
+      await loc.selectOption(value, { timeout: 5000 });
+    },
     click: () => loc.click(),
     // fill = clear + set value (single value replacement); type = append keystrokes.
     fill: (text: string) => loc.fill(text),
@@ -51,6 +127,7 @@ function handleFor(loc: Locator): HumanHandle {
  */
 export function createPlaywrightDriverPage(page: Page): AriaCapablePage {
   let navigationResponse: NavigationResponseInfo | undefined;
+  const network = networkTracker(page);
   // AI-mode aria snapshots (Playwright >= 1.5x) carry [ref=eN] refs that resolve via
   // the `aria-ref=` selector engine. Absent on older Playwright: the driver keeps DOM.
   const ariaSnapshot = typeof (page as { ariaSnapshot?: unknown }).ariaSnapshot === "function"
@@ -78,6 +155,13 @@ export function createPlaywrightDriverPage(page: Page): AriaCapablePage {
       }
     },
     navigationResponse: () => navigationResponse,
+    // A live count of the page's in-flight requests, kept outside the page: nothing runs in
+    // the page for this. (The "networkidle" load state fires once per document, so a page
+    // that polls after it would still read as idle.)
+    waitForNetworkIdle: (timeoutMs: number): Promise<boolean> =>
+      network
+        ? waitForLiveNetworkIdle(network, timeoutMs)
+        : page.waitForLoadState("networkidle", { timeout: timeoutMs }).then(() => true, () => false),
     // Playwright's page.evaluate accepts a (arg) => T callback and a serializable arg,
     // exactly the shape the agent's read_page snapshot uses. The DriverPage signature
     // also permits a string expression; both are valid Playwright evaluate inputs.
