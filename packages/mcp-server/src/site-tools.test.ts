@@ -976,6 +976,29 @@ describe("crawl envelope (TMN-1813)", () => {
     expect(classifyCrawlBody(page)?.code).toBe("UNREACHABLE");
   });
 
+  it("reads an app's rendered error screen as UNREACHABLE, not content (Phase 9 D2: a shell that rendered its error view)", () => {
+    // Minimal shapes of client-rendered error views: heavy head markup, a few words of error text.
+    const head = `<head><title>Example App</title><style>${".c{color:#123}".repeat(800)}</style></head>`;
+    const crashed = `<html>${head}<body><div id="root"><h2>Something went wrong</h2><p>Sorry about that! Please try again later.</p><button>Refresh</button></div></body></html>`;
+    const oops = `<html>${head}<body><div id="root"><div>Error</div><h1>Oops!</h1><p>Unable to resolve handle</p><button>Try again</button></div></body></html>`;
+    expect(classifyCrawlBody(crashed, { status: 200 })?.code).toBe("UNREACHABLE");
+    expect(classifyCrawlBody(oops, { status: 200 })?.code).toBe("UNREACHABLE");
+  });
+
+  it("reads an error view in <main> beside a sidebar as UNREACHABLE (the served markdown is only the error)", () => {
+    const head = `<head><title>Example Social</title><style>${".c{color:#123}".repeat(800)}</style></head>`;
+    const side = `<aside><h3>Trending</h3><ol>${Array.from({ length: 10 }, (_, i) => `<li>Trending topic number ${i + 1} about something else entirely</li>`).join("")}</ol></aside><nav><a href="/">Home</a><a href="/explore">Explore</a><a href="/login">Sign in</a></nav>`;
+    const oops = `<html>${head}<body>${side}<main><div>Error</div><h1>Oops!</h1><p>Unable to resolve handle</p><button>Try again</button></main></body></html>`;
+    const crashed = `<html>${head}<body>${side}<main><h2>Something went wrong</h2><p>Sorry about that! Please try again later.</p><button>Refresh</button></main></body></html>`;
+    expect(classifyCrawlBody(oops, { status: 200 })?.code).toBe("UNREACHABLE");
+    expect(classifyCrawlBody(crashed, { status: 200 })?.code).toBe("UNREACHABLE");
+  });
+
+  it("keeps a help page that mentions 'something went wrong' among real text as content", () => {
+    const help = `<html><head><title>Order help</title></head><body><main><h1>Order help</h1><p>If something went wrong with your order, you can request a refund or a replacement from the orders page within thirty days of delivery. Choose the item, pick a reason, and tell us what happened. We reply to most requests within one business day, and refunds go back to the original payment method once the item is on its way back to us.</p></main></body></html>`;
+    expect(classifyCrawlBody(help, { status: 200 })).toBeUndefined();
+  });
+
   it("keeps a long article that mentions server errors as content", () => {
     const para = "<p>" + "Engineers traced the internal server error to a bad deploy and something went wrong on our end, the postmortem says. ".repeat(6) + "</p>";
     expect(classifyCrawlBody(`<html><body><h1>Outage postmortem</h1>${para}${para}${para}${para}</body></html>`)).toBeUndefined();

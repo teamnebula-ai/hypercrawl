@@ -65,3 +65,4 @@ export * from "./proxy-usage.js";
 export * from "./egress.js";
 export * from "./documents/index.js";
 export * from "./fetch-first.js";
+export * from "./content-wait.js";

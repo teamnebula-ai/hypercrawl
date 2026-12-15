@@ -45,12 +45,50 @@ export function htmlToMarkdown(html: string): string {
   return md;
 }
 
+/** Inline styles that hide an element outright. */
+const DISPLAY_NONE_STYLE = /(?:^|;)\s*display\s*:\s*none\b/i;
+/** Parse at most this much text as JSON; larger hidden blobs are judged on their shape alone. */
+const JSON_PARSE_MAX = 2_000_000;
+
+/** Text that is a JSON object or array (an app's serialized state), not prose. */
+function looksLikeJsonState(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 2) return false;
+  const open = t[0];
+  const close = t[t.length - 1];
+  if (!((open === "{" && close === "}") || (open === "[" && close === "]"))) return false;
+  if (t.length > JSON_PARSE_MAX) return /^[[{]\s*["{[]/.test(t);
+  try {
+    const v: unknown = JSON.parse(t);
+    return typeof v === "object" && v !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Hidden carriers of an app's initial state (`<textarea id="init-data" style="display:none">{…}`,
+ * `<div hidden>[…]`): JSON for the page's scripts, never shown to a reader. Without this an SPA
+ * captured before it rendered came back as a raw JSON blob. Only hidden elements without child
+ * elements whose whole text parses as a JSON object or array go; hidden prose (tabs, accordions)
+ * and visible code samples stay.
+ */
+function dropHiddenJsonState($: cheerio.CheerioAPI): void {
+  for (const el of $("textarea, [hidden], [style]").toArray()) {
+    const $el = $(el);
+    const hidden = $el.is("[hidden]") || DISPLAY_NONE_STYLE.test($el.attr("style") ?? "");
+    if (!hidden || $el.children().length > 0) continue;
+    if (looksLikeJsonState($el.text())) $el.remove();
+  }
+}
+
 function convertHtmlToMarkdown(html: string): string {
   // A fetched PDF/Office document carries its own markdown (tables, page markers).
   const doc = documentFromHtml(html);
   if (doc) return doc.markdown;
   const $ = cheerio.load(html);
   for (const sel of NOISE) $(sel).remove();
+  dropHiddenJsonState($);
   // Drop <header>/<footer> only when they are page-level chrome, keeping a content
   // section's own header/footer (closest() tests self + ancestors, so a bare page-level
   // header — not inside article/section/main — matches nothing and is removed).

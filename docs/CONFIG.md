@@ -6,7 +6,7 @@ HyperCrawl is configured with environment variables. All are optional. Variables
 secret are never printed by `hypercrawl doctor` (it shows only set/unset and length).
 Run `hypercrawl doctor` to validate the current environment.
 
-197 variables in 20 groups.
+199 variables in 20 groups.
 
 ## Core
 
@@ -35,6 +35,8 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_HEAL_MIN_CONFIDENCE` | `0.7` |  | Minimum confidence for a self-healed extractor to be accepted. 0 disables the floor. |
 | `HYPERCRAWL_STRUCTURE_REUSE` | `1` |  | Check a stored extract tool's DOM structure fingerprint before running it on a revisit: and report reuse / heal / regenerate in the extract result (advisory; the tool always runs). 0 restores the behaviour before structure checks: no check, no metadata. |
 | `HYPERCRAWL_READ_SCRIPTS` | `1` |  | Read scripts: after the first hydration win on a host and page pattern whose data is in the plain HTML, store a recipe and answer later pages of that pattern from one plain fetch (no browser), after a DOM structure check and the same checks the ladder uses. A recipe that misses twice in a row (fails its checks or no longer fits the page) is dropped and relearned. Needs learning on and fetch first. 0 turns recipes off. |
+| `HYPERCRAWL_CONTENT_WAIT` | `0` |  | Content wait: before capturing a rendered page whose body is empty or still an app shell, poll the main region's visible text until it settles or HYPERCRAWL_CONTENT_WAIT_MS passes. Off by default; it missed its bar in the Phase 9 test. |
+| `HYPERCRAWL_CONTENT_WAIT_MS` | `8000` |  | Longest content wait in ms when HYPERCRAWL_CONTENT_WAIT is on. |
 
 ## HTTP server
 

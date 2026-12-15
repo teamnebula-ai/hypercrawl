@@ -109,13 +109,13 @@ describe("failure parsing and matching", () => {
     expect(validateKnown([{ file: "a.test.ts", name: "*popups*", reason: "flaky", added: "2026-12-14" }])).toHaveLength(1);
   });
 
-  it("the committed bench/known-failures.json is valid and lists the machine-only and flaky tests", () => {
+  it("the committed bench/known-failures.json is valid and lists only the flaky tests", () => {
     const list = validateKnown(JSON.parse(readFileSync(resolve(REPO_ROOT, "bench/known-failures.json"), "utf8")));
     const fixed = list.filter((k) => !k.flaky);
     const flaky = list.filter((k) => k.flaky);
-    expect(fixed.filter((k) => k.file === "packages/core/src/browser.test.ts")).toHaveLength(2);
-    expect(fixed.some((k) => k.file === "packages/cli/src/connect-page-browser.test.ts")).toBe(true);
-    expect(fixed).toHaveLength(3);
+    // The three machine-only browser entries were dropped once the upstream loopback fixture fix
+    // made them pass; no fixed (non-flaky) entries remain.
+    expect(fixed).toHaveLength(0);
     for (const f of ["egress-gaps.test.ts", "deps.test.ts"])
       expect(flaky.some((k) => k.file.endsWith(f)), f).toBe(true);
   });

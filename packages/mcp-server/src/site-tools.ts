@@ -302,9 +302,13 @@ const UNSUPPORTED_CLIENT =
  */
 const UNSUPPORTED_CLIENT_MAX_TEXT = 700;
 
-/** Phrases of a site's own server-error page (often only in image alt text). */
+/** Phrases of a site's own server-error page (often only in image alt text) or an app's error view. */
 const SERVER_ERROR_MARKERS = [
   "something went wrong on our end",
+  // A client-rendered app's own error view ("Something went wrong / Please try again later",
+  // "Oops! / Try again"). The page must still be essentially only the error (see below).
+  "something went wrong",
+  "oops!",
   "internal server error",
   "503 service unavailable",
   "502 bad gateway",
@@ -341,6 +345,32 @@ function visibleText(html: string): string {
     .toLowerCase();
 }
 
+/** The served markdown of an app's error view is at most this long (characters of text). */
+const ERROR_VIEW_MAX_TEXT = 400;
+/** Words the served text may hold besides the error phrases (a heading, a "Try again" button). */
+const ERROR_VIEW_MAX_OTHER_WORDS = 20;
+
+/**
+ * The text a caller would be served (the markdown's main region, links and images reduced to
+ * their words) is an app's error view: short, carrying an error phrase, and little else. A
+ * client-rendered app shows its error in <main> while a sidebar (trending lists, account
+ * suggestions) fills the rest of the page, so the whole page's text is not the right measure.
+ */
+function servedTextIsErrorView(html: string): boolean {
+  const text = htmlToMarkdown(html)
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[#>*_`|~-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!text || text.length > ERROR_VIEW_MAX_TEXT) return false;
+  if (!SERVER_ERROR_MARKERS.some((m) => text.includes(m))) return false;
+  let rest = text;
+  for (const m of SERVER_ERROR_MARKERS) rest = rest.split(m).join(" ");
+  return rest.split(/[^\p{L}\p{N}]+/u).filter(Boolean).length <= ERROR_VIEW_MAX_OTHER_WORDS;
+}
+
 /**
  * A short page that is the site's server-error page. With a 5xx status a short page is
  * enough. Without one, a marker must be in what a reader sees (not a script), and the
@@ -350,6 +380,7 @@ function looksServerErrorPage(html: string, status?: number): boolean {
   const fivexx = status !== undefined && status >= 500 && status < 600;
   if (!fivexx) {
     if (!SERVER_ERROR_MARKERS.some((m) => html.toLowerCase().includes(m))) return false;
+    if (servedTextIsErrorView(html)) return true;
     const seen = visibleText(html);
     if (!SERVER_ERROR_MARKERS.some((m) => seen.includes(m))) return false;
     let rest = seen;

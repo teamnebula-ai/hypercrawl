@@ -316,8 +316,47 @@ On holdout3, data is +1.0 pts [−1.0, +3.0] and read +0.0. Per stratum (directi
 
 **Readability:** 74.4% success, 12.6% confidently wrong. Phase 9 is +18.7 pts [+13.1, +24.5] above it.
 
-**Full test suite for the pre-look fix:** gate:merge on `6274f15..4e831f4` is running; the result goes here.
+**Full test suite for the pre-look fix:** gate:merge on `6274f15..4e831f4`.
+- scan-diff, check-red-first, typecheck and bench all PASS.
+- vitest: 6,449 passed, 8 failed, 701 skipped.
+  - 3 failures are the known machine-only browser tests.
+  - The other 5 are in `packages/db/src/__tests__/provision-db.test.ts`, which needs a container runtime ("Could not find a working container runtime strategy"). Docker was not running on the machine, and the same 5 fail identically on the pre-fix code (`6274f15`). This is an environment gap, not the fix.
+  - The 701 skips are the suites that need that runtime.
+- **The suite has not been re-run with Docker up.**
 
 **What this means for Phase 10.** On unseen pages, read (95.8%) and data (90.5%) are near their ceiling for this scorer. The remaining failures sit in thin strata (challenge, spa: 12 units each), where one look cannot resolve a 1.5-point target. Phase 10 should not set another overall-success target on read and data. It should either:
 - target specific failure classes with their own sampled set; or
 - move to measures this benchmark does not cover yet (real agent workloads, actions).
+
+### Merge of remaining work (2026-12-15, owner instruction "merge everything into my repo")
+
+**Merged:**
+
+- **Upstream `origin/main`, via `68cf21a`.** Shawn's commits `78d785d` and `b1dfb2d` serve the browser test pages over loopback HTTP, so the three machine-only browser failures now pass.
+  - One conflict, in `browser.test.ts`. The resolution keeps upstream's loopback fixture and our native `wd=false` stealth expectation.
+  - Those three entries are removed from `bench/known-failures.json`.
+- **`p9-d2-content-wait`, via `07d8fe1`.** Owner-approved, below its Phase 9 bar.
+  - The content wait itself stays off unless `HYPERCRAWL_CONTENT_WAIT=1`.
+  - Two fixes are on by default:
+    - an app's rendered error view reads as UNREACHABLE;
+    - a hidden JSON state blob is not returned as markdown.
+  - Its two settings are now declared in the config schema (`b10799e`).
+
+**Not merged:**
+
+- `p8-arm-d`: a test arm that reverts F1.
+- The HN gold amendment: a data change, still the owner's call.
+
+**Checks:**
+
+- **Live dev gate** (`28c61ed` vs `07d8fe1`, read and data, n=362): PASS.
+  - Success 91.2% vs 90.9%, −0.3 pts [−0.9, +0.0].
+  - Confidently wrong 4.4% vs 4.4%.
+  - The swings were:
+    - apps.apple.com returned 429 and adidas returned 403 from the sites;
+    - other bot-challenge pages varied run to run;
+    - codepen's baseline "content" was a JSON config blob, and is now EMPTY, which is the D2 fix working.
+- **Typecheck and bench `--gate`:** PASS.
+- **vitest:** 6,467 passed. Only the 5 `provision-db` tests fail, because they need a container runtime and Docker was not running. They fail identically before the merge.
+- **scan-diff:** flags 4 files in upstream merge commit `8d446d6` (test fake keys, a fixture, a Dockerfile path). All are byte-identical before and after this merge, so the merge introduces nothing new.
+- **check-red-first:** flags upstream's two test-only commits, which have no red/green pairing, and one D2 browser test that skips at red without a browser. Reviewed and accepted.

@@ -29,6 +29,7 @@ import {
   configuredEgressIsIpRoyal,
 } from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
+import { contentWaitEnabled, waitForMainContent } from "./content-wait.js";
 import { challengeKind, challengeWaitMs, staticBlockWaitMs } from "./challenge-kind.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
 import { resolveBackend, getBackend } from "./backend/registry.js";
@@ -557,6 +558,7 @@ async function runCapturePipeline<T>(
   page: EnginePage,
   opts: FetchOptions,
   capture: (page: EnginePage) => Promise<T>,
+  deadlineAt?: number,
 ): Promise<T> {
   if (opts.actions?.length) {
     await runActions(page, opts.actions);
@@ -583,6 +585,14 @@ async function runCapturePipeline<T>(
         // best-effort — fall through and capture whatever we have
       }
     }
+  }
+  // A page that is still an empty body or an app shell gets a bounded chance to render its
+  // content before it is captured (HYPERCRAWL_CONTENT_WAIT). Content pages pay one text probe.
+  if (contentWaitEnabled()) {
+    await waitForMainContent(page, {
+      url: typeof page.url === "function" ? page.url() : undefined,
+      ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+    });
   }
   return capture(page);
 }
@@ -646,8 +656,9 @@ async function withContextPage<T>(
     observeDocumentStatus(page, opts.onDocumentStatus);
     const apiRecorder = opts.onApiResponses ? recordApiTraffic(page as unknown as ResponseEmitter) : undefined;
     if (opts.leanLoad) await applyLeanLoad(page as unknown as LeanLoadPage, url);
+    const navStartedAt = Date.now();
     await gotoWithFallback(page as unknown as NavigablePage, url, goto);
-    const result = await runCapturePipeline(page as unknown as EnginePage, opts, capture);
+    const result = await runCapturePipeline(page as unknown as EnginePage, opts, capture, navStartedAt + goto.timeout);
     if (apiRecorder) opts.onApiResponses!(await apiRecorder.stop().then(() => apiRecorder.captured));
     // Feed the proxy outcome back to the env rotation pool's circuit-breaker: a blocked
     // capture (HTML that still looksBlocked — 403/challenge stub) counts as a failure so
@@ -697,8 +708,9 @@ async function withBackendPage<T>(
     // backend.open() may complete after the caller has already disconnected.
     opts.signal?.throwIfAborted();
     if (opts.leanLoad) await applyLeanLoad(page as unknown as LeanLoadPage, url);
+    const navStartedAt = Date.now();
     await gotoWithFallback(page, url, goto);
-    const result = await runCapturePipeline(page, opts, capture);
+    const result = await runCapturePipeline(page, opts, capture, navStartedAt + goto.timeout);
     if (apiRecorder) opts.onApiResponses!(await apiRecorder.stop().then(() => apiRecorder.captured));
     const html = capturedHtml(result);
     const blocked = html !== null && looksBlocked(html);

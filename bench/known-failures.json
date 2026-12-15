@@ -1,23 +1,5 @@
 [
   {
-    "file": "packages/core/src/browser.test.ts",
-    "name": "fetchRenderedHtml > returns the rendered HTML of a page (incl. JS-set content)",
-    "reason": "machine-only: this dev machine's Chromium refuses the local page with net::ERR_BLOCKED_BY_CLIENT; not a code failure",
-    "added": "2026-12-14"
-  },
-  {
-    "file": "packages/core/src/browser.test.ts",
-    "name": "fetchRenderedHtml > masks navigator.webdriver via the stealth layer (real browser)",
-    "reason": "machine-only: same net::ERR_BLOCKED_BY_CLIENT on this dev machine's Chromium",
-    "added": "2026-12-14"
-  },
-  {
-    "file": "packages/cli/src/connect-page-browser.test.ts",
-    "name": "phone login flow through a real HyperCrawl browser > opens, types, saves domain cookies through MCP, and closes without an extension",
-    "reason": "machine-only: net::ERR_BLOCKED_BY_CLIENT on a loopback URL with this dev machine's Chromium",
-    "added": "2026-12-14"
-  },
-  {
     "file": "packages/core/src/egress-gaps.test.ts",
     "name": "*popups*",
     "reason": "flaky: the real-browser popup egress checks race the popup's first request",
