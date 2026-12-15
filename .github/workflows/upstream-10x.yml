@@ -1,0 +1,50 @@
+name: HyperCrawl 10x upstream
+
+# The private source belongs to another account. A target-side fetch needs
+# no webhook installation there. Check hourly for PRs and fast merges.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-10x
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'teamnebula-ai/hypercrawl' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch private upstream without checking out its code
+        env:
+          GH_TOKEN: ${{ secrets.HYPERCRAWL_10X_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::HYPERCRAWL_10X_READ_TOKEN needs read access to the private upstream"
+            exit 1
+          fi
+          src=ajsai47/hypercrawl-10x
+          test "$(gh api "repos/$src" --jq .id)" = 1494500607
+          gh api --paginate --slurp "repos/$src/pulls?state=open&per_page=100" |
+            jq '[.[][] | {number, head: .head.sha}]' > "$RUNNER_TEMP/pulls.json"
+          git remote add -t main upstream "https://github.com/$src.git"
+          git remote set-url --push upstream disabled://fetch-only
+          git config --add remote.upstream.fetch '+refs/pull/*/head:refs/remotes/upstream/pr/*'
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --no-tags --no-recurse-submodules upstream
+
+      - name: Forward changes to Team Nebula review branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/upstream_10x.py "$RUNNER_TEMP/pulls.json"

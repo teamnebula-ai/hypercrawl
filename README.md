@@ -13,6 +13,45 @@ See the [upgrade guide](docs/USAGE.md), [architecture](docs/ARCHITECTURE.md),
 The benchmark results describe upstream runs. The deployment instructions
 below apply to Team Nebula.
 
+### Git upstream
+
+In a fresh clone, keep `origin` pointed at `teamnebula-ai/hypercrawl`. Run
+these commands once to fetch the private 10x repository and its PR heads.
+
+```sh
+git remote add -t main upstream https://github.com/ajsai47/hypercrawl-10x.git
+git remote set-url --push upstream disabled://fetch-only
+git config --add remote.upstream.fetch '+refs/pull/*/head:refs/remotes/upstream/pr/*'
+git config remote.upstream.tagOpt --no-tags
+git config remote.pushDefault origin
+git fetch upstream
+```
+
+After that, `git fetch upstream` refreshes `upstream/main` and
+`upstream/pr/<number>`. The separate public OSS sync stays in place.
+
+The [GitHub workflow](.github/workflows/upstream-10x.yml) runs hourly and on
+demand from Team Nebula’s `main`. It needs an Actions secret named
+`HYPERCRAWL_10X_READ_TOKEN` with Contents and Pull requests read access
+to the source alone. Keep that credential in GitHub. The destination uses
+its own workflow token. The source account controls webhook installation,
+so this workflow fetches changes from GitHub without a local scheduler.
+
+Each open PR, including a draft, publishes to a **public** review branch
+named `upstream/10x/pr-<number>`. The `upstream/10x/main` review branch also
+captures direct pushes and PRs merged between runs. The workflow leaves
+closed PR branches for review. It never merges, deploys or opens PRs.
+Open a Team Nebula PR for the branch you want to integrate. Check the source
+SHA in the commit title before reviewing. The workflow recalculates the
+configuration table totals when only that generated count conflicts.
+Other conflicts, manually edited heads and unsupported paths or modes
+need manual review in the Actions run.
+
+The first import ends at `9d540bed`. Advance `IMPORTED` in
+`scripts/ci/upstream_10x.py` only after integrating another main snapshot.
+
+## Team Nebula deployment
+
 Self-hosted, cookie-aware web-automation engine. Turns any website into callable MCP tools
 (DOM-selector based), runs them headlessly with stealth on our own servers, and pulls live
 auth cookies on-demand from a real logged-in browser. Internal NEB tool — platforms run on
