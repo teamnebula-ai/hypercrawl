@@ -1,0 +1,22 @@
+{
+  "kind": "spa",
+  "note": "React page whose DOM changes every 100 ms (ticker); data at 2.5 s; stops at the cap",
+  "dataUrl": "/api/quotes",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 2500,
+      "markers": [
+        "react"
+      ],
+      "tick": 100
+    }
+  ],
+  "requests": [
+    {
+      "at": 2500,
+      "url": "/api/quotes",
+      "duration": 300
+    }
+  ]
+}

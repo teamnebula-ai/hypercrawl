@@ -116,6 +116,8 @@ export interface SubmissionResult {
 /** Dry-run outcome: the preview, no submission performed. */
 export interface DryRunOutcome {
   mode: "dry-run";
+  /** Model USD the long-tail agent spent (0 without one); feeds the daily spend ledger. */
+  usdSpent?: number;
   plan: SubmissionPlan;
   /** The filled-form screenshot, also surfaced top-level for convenience (== plan.screenshot). */
   screenshot: string;
@@ -124,6 +126,8 @@ export interface DryRunOutcome {
 /** Submitted outcome: the plan plus the captured result of the real submission. */
 export interface SubmittedOutcome {
   mode: "submitted";
+  /** Model USD the long-tail agent spent (0 without one); feeds the daily spend ledger. */
+  usdSpent?: number;
   plan: SubmissionPlan;
   result: SubmissionResult;
 }
@@ -311,6 +315,12 @@ export function buildAgentInstruction(
  *   5. GATE: confirm !== true → return dry-run preview (submit NEVER called); confirm === true
  *      → call deps.submit EXACTLY once and return the submitted outcome.
  */
+/** USD an agent run (or the error it threw) reports, else 0. */
+function spentBy(value: unknown): number {
+  const usd = (value as { usdSpent?: unknown } | null | undefined)?.usdSpent;
+  return typeof usd === "number" && Number.isFinite(usd) && usd > 0 ? usd : 0;
+}
+
 export async function runExecuteApplication(
   config: ExecuteApplicationConfig,
   deps: ExecuteApplicationDeps,
@@ -334,12 +344,16 @@ export async function runExecuteApplication(
   // 3. Long-tail fill via the existing agent (when a runner is wired). The agent is told NOT
   //    to submit — the gate owns submission. A failure here is non-fatal: we still produce a
   //    plan from whatever got filled (the dry-run preview surfaces the state for review).
+  let usdSpent = 0;
   if (deps.agentFill) {
     const instruction = buildAgentInstruction(config.profile, config.context, filledFields);
     try {
-      await deps.agentFill(instruction);
-    } catch {
-      // Non-fatal: proceed to build the plan from the current page state.
+      const run = await deps.agentFill(instruction);
+      usdSpent = spentBy(run);
+    } catch (error) {
+      // Non-fatal: proceed to build the plan from the current page state. Spend the
+      // agent reported before failing is still spend.
+      usdSpent = spentBy(error);
     }
   }
 
@@ -367,12 +381,12 @@ export async function runExecuteApplication(
   //    (unset / false / any truthy-but-not-true value) takes the dry-run path and the submit
   //    primitive is NEVER invoked.
   if (config.confirm !== true) {
-    return { mode: "dry-run", plan, screenshot };
+    return { mode: "dry-run", plan, screenshot, usdSpent };
   }
 
   // confirm === true: invoke the single submit primitive EXACTLY once and capture the result.
   const result = await deps.submit(submitTarget);
-  return { mode: "submitted", plan, result };
+  return { mode: "submitted", plan, result, usdSpent };
 }
 
 // ---------------------------------------------------------------------------

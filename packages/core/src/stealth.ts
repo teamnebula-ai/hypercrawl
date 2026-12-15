@@ -669,20 +669,35 @@ export function userAgentOverride(identity: StealthIdentity): Record<string, unk
  * them off a secure request (workers whose UA was overridden without metadata).
  * Returns null when nothing changes, so the request continues untouched.
  */
-export function clientHintRewriter(identity: StealthIdentity): (headers: Record<string, string>, url: string) => Record<string, string> | null {
+export function clientHintRewriter(
+  identity: StealthIdentity,
+  options: {
+    /**
+     * Other User-Agents that also belong to this identity and are replaced by its UA:
+     * the UA a context was created with before the running browser could be asked
+     * (a persistent profile launches before its version is known, so its popups' and
+     * workers' first requests would carry that launch UA).
+     */
+    userAgentAliases?: readonly string[];
+  } = {},
+): (headers: Record<string, string>, url: string) => Record<string, string> | null {
   if (!identity.chromeLike || identity.native) return () => null;
   const hints = identity.clientHints;
   const lowEntropy = ["sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"];
+  const aliases = new Set((options.userAgentAliases ?? []).filter((ua) => ua && ua !== identity.userAgent));
   return (headers, url) => {
     const ua = Object.entries(headers).find(([k]) => k.toLowerCase() === "user-agent")?.[1];
-    if (ua !== identity.userAgent) return null;
-    let changed = false;
+    const alias = ua !== undefined && aliases.has(ua);
+    if (ua !== identity.userAgent && !alias) return null;
+    let changed = alias;
     const out: Record<string, string> = {};
     const present = new Set<string>();
     for (const [name, value] of Object.entries(headers)) {
       const key = name.toLowerCase();
       const want = hints[key];
-      if (want !== undefined) {
+      if (key === "user-agent") {
+        out[name] = identity.userAgent;
+      } else if (want !== undefined) {
         present.add(key);
         if (want !== value) changed = true;
         out[name] = want;

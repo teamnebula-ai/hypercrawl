@@ -199,7 +199,7 @@ describe("HostThrottle with a site delay", () => {
     await throttle.wait("https://fast.test/b");
 
     expect(siteDelayMs).toHaveBeenCalledWith("https://fast.test/a");
-    expect(siteDelayMs).toHaveBeenCalledTimes(2);
+    expect(siteDelayMs.mock.calls.length).toBeGreaterThanOrEqual(1); // the first lookup may serve both waits
     expect(c.slept).toEqual([1_000]);
   });
 
@@ -269,6 +269,55 @@ describe("crawlThrottleFromEnv with a site delay", () => {
 
     await throttle!.wait("https://site.test/a");
     await throttle!.wait("https://site.test/b");
+    expect(c.slept).toEqual([250]);
+  });
+});
+
+describe("HostThrottle first request does not wait on the site delay lookup", () => {
+  it("lets the first request to a host go while the lookup is still pending, and holds the second for it", async () => {
+    const c = fakeClock();
+    let release!: (ms: number) => void;
+    const lookup = vi.fn(() => new Promise<number>((r) => (release = r)));
+    const throttle = new HostThrottle({ minIntervalMs: 250, siteDelayMs: lookup, now: c.now, sleep: c.sleep });
+    await throttle.wait("https://x.test/a"); // resolves although the lookup never has
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(c.slept).toEqual([]);
+    const second = throttle.wait("https://x.test/b");
+    let done = false;
+    void second.then(() => (done = true));
+    await Promise.resolve();
+    expect(done).toBe(false); // the second request waits for the site's delay
+    release(2000);
+    await second;
+    expect(c.slept).toEqual([2000]); // spaced by the site's Crawl-delay from the first request
+  });
+
+  it("still spaces the second request by the longer of both delays when the lookup is already done", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 250, siteDelayMs: async () => 3000, now: c.now, sleep: c.sleep });
+    await throttle.wait("https://x.test/a");
+    c.advance(100);
+    await throttle.wait("https://x.test/b");
+    expect(c.slept).toEqual([2900]);
+  });
+
+  it("the second request cannot slip in before a slow lookup lands (same host, concurrent)", async () => {
+    const c = fakeClock();
+    let release!: (ms: number) => void;
+    const throttle = new HostThrottle({ minIntervalMs: 250, siteDelayMs: () => new Promise<number>((r) => (release = r)), now: c.now, sleep: c.sleep });
+    await throttle.wait("https://x.test/a");
+    const b = throttle.wait("https://x.test/b");
+    const d = throttle.wait("https://x.test/c");
+    release(1000);
+    await Promise.all([b, d]);
+    expect(c.slept.reduce((x, y) => x + y, 0)).toBeGreaterThanOrEqual(1000 + 1000);
+  });
+
+  it("a failed lookup is treated as no site delay", async () => {
+    const c = fakeClock();
+    const throttle = new HostThrottle({ minIntervalMs: 250, siteDelayMs: async () => { throw new Error("boom"); }, now: c.now, sleep: c.sleep });
+    await throttle.wait("https://x.test/a");
+    await throttle.wait("https://x.test/b");
     expect(c.slept).toEqual([250]);
   });
 });

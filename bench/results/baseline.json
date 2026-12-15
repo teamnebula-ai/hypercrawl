@@ -1,17 +1,19 @@
 {
   "schema": 1,
   "label": "baseline",
-  "generatedAt": "2026-12-13T01:00:00.046Z",
+  "generatedAt": "2026-12-13T16:21:34.455Z",
   "env": {
-    "node": "v20.20.2",
+    "node": "v22.23.4",
     "platform": "darwin-arm64"
   },
-  "durationMs": 1083,
+  "durationMs": 12606,
   "fixtureCounts": {
     "block-detection": 112,
-    "data-intent": 24,
+    "data-intent": 46,
     "extraction-heal": 18,
-    "toolgen-validity": 12
+    "toolgen-validity": 12,
+    "learning": 23,
+    "learn-settle": 22
   },
   "suites": {
     "block-detection": {
@@ -939,29 +941,32 @@
           "correct": true
         }
       ],
-      "durationMs": 99
+      "durationMs": 79
     },
     "data-intent": {
       "name": "data-intent",
       "metrics": {
-        "fixtures": 24,
-        "verdictCorrectRate": 0.5417,
-        "verdictCorrect": 13,
-        "irrelevantSuccess": 7,
-        "missedSuccess": 4,
-        "noisyData": 1,
-        "errors": 0
+        "fixtures": 46,
+        "verdictCorrectRate": 1,
+        "verdictCorrect": 46,
+        "irrelevantSuccess": 0,
+        "missedSuccess": 0,
+        "noisyData": 0,
+        "errors": 0,
+        "embeddedJson.fixtures": 13,
+        "embeddedJson.verdictCorrectRate": 1,
+        "embeddedJson.irrelevantSuccess": 0
       },
       "cases": [
         {
           "id": "api-empty-payload",
           "needle": "",
           "goldSuccess": false,
-          "success": true,
-          "via": "api-replay",
+          "success": false,
+          "via": "markdown",
           "relevantOk": true,
-          "correct": false,
-          "irrelevantSuccess": true,
+          "correct": true,
+          "irrelevantSuccess": false,
           "noisy": false
         },
         {
@@ -979,11 +984,11 @@
           "id": "api-graphql-errors",
           "needle": "",
           "goldSuccess": false,
-          "success": true,
-          "via": "api-replay",
+          "success": false,
+          "via": "markdown",
           "relevantOk": true,
-          "correct": false,
-          "irrelevantSuccess": true,
+          "correct": true,
+          "irrelevantSuccess": false,
           "noisy": false
         },
         {
@@ -1001,22 +1006,165 @@
           "id": "boilerplate-only-article",
           "needle": "",
           "goldSuccess": false,
-          "success": true,
-          "via": "hydration",
+          "success": false,
+          "via": "markdown",
           "relevantOk": true,
-          "correct": false,
-          "irrelevantSuccess": true,
+          "correct": true,
+          "irrelevantSuccess": false,
           "noisy": false
         },
         {
           "id": "config-blob-only",
           "needle": "",
           "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-jsonld-breadcrumb-ancestor",
+          "needle": "Developer Guide",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-jsonld-breadcrumb-current",
+          "needle": "What is Object Storage?",
+          "goldSuccess": true,
           "success": true,
           "via": "hydration",
           "relevantOk": true,
-          "correct": false,
-          "irrelevantSuccess": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-jsonld-broken-quote",
+          "needle": "Example Analytics",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-jsonld-raw-newline",
+          "needle": "Senior / Staff Product Engineer",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-jsonld-site-name-needle",
+          "needle": "Harbor Gazette",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-jsonld-webpage-headline",
+          "needle": "Edge Workers",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-jsonld-webpage-partial-title",
+          "needle": "Pricing",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-jsonld-webpage-site-suffix",
+          "needle": "Science and Math News",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-remix-invalid-escape",
+          "needle": "Account Executive, Startups",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-window-analytics-state",
+          "needle": "Quarterly results",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-window-initial-state",
+          "needle": "Accept a payment",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-window-js-object",
+          "needle": "Sneakers, Apparel & More",
+          "goldSuccess": true,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "embedded-window-sidebar-nav",
+          "needle": "Reactivity Fundamentals",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
           "noisy": false
         },
         {
@@ -1056,10 +1204,10 @@
           "id": "needle-case-mismatch",
           "needle": "acme pro 14 laptop",
           "goldSuccess": true,
-          "success": false,
-          "via": "markdown",
-          "relevantOk": false,
-          "correct": false,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
           "irrelevantSuccess": false,
           "noisy": false
         },
@@ -1067,10 +1215,10 @@
           "id": "needle-html-entities",
           "needle": "Ben & Jerry's Cookie Dough",
           "goldSuccess": true,
-          "success": false,
-          "via": "markdown",
-          "relevantOk": false,
-          "correct": false,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
           "irrelevantSuccess": false,
           "noisy": false
         },
@@ -1078,10 +1226,10 @@
           "id": "needle-json-escaping",
           "needle": "12\" Cast Iron Skillet",
           "goldSuccess": true,
-          "success": false,
-          "via": "markdown",
-          "relevantOk": false,
-          "correct": false,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
           "irrelevantSuccess": false,
           "noisy": false
         },
@@ -1100,10 +1248,10 @@
           "id": "needle-whitespace",
           "needle": "Model X 200",
           "goldSuccess": true,
-          "success": false,
-          "via": "markdown",
-          "relevantOk": false,
-          "correct": false,
+          "success": true,
+          "via": "hydration",
+          "relevantOk": true,
+          "correct": true,
           "irrelevantSuccess": false,
           "noisy": false
         },
@@ -1122,11 +1270,11 @@
           "id": "next-data-config-only",
           "needle": "",
           "goldSuccess": false,
-          "success": true,
-          "via": "hydration",
+          "success": false,
+          "via": "markdown",
           "relevantOk": true,
-          "correct": false,
-          "irrelevantSuccess": true,
+          "correct": true,
+          "irrelevantSuccess": false,
           "noisy": false
         },
         {
@@ -1171,7 +1319,7 @@
           "relevantOk": true,
           "correct": true,
           "irrelevantSuccess": false,
-          "noisy": true
+          "noisy": false
         },
         {
           "id": "rsc-needle",
@@ -1185,25 +1333,124 @@
           "noisy": false
         },
         {
+          "id": "text-app-shell-noscript",
+          "needle": "Rain Shell Jacket",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "text-denial-page",
+          "needle": "Rain Shell Jacket",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "text-footer-only-needle",
+          "needle": "Rain Shell Jacket",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "text-login-wall",
+          "needle": "Rain Shell Jacket",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "text-main-paragraph",
+          "needle": "Rain Shell Jacket",
+          "goldSuccess": true,
+          "success": true,
+          "via": "text-verified",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "text-nav-only-needle",
+          "needle": "Rain Shell Jacket",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "text-soft-404-echo",
+          "needle": "Rain Shell Jacket",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "text-substring-token",
+          "needle": "Rain Shell Jacket",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
+          "id": "text-title-meta-only",
+          "needle": "Rain Shell Jacket",
+          "goldSuccess": false,
+          "success": false,
+          "via": "markdown",
+          "relevantOk": true,
+          "correct": true,
+          "irrelevantSuccess": false,
+          "noisy": false
+        },
+        {
           "id": "website-searchaction-nav",
           "needle": "",
           "goldSuccess": false,
-          "success": true,
-          "via": "hydration",
+          "success": false,
+          "via": "markdown",
           "relevantOk": true,
-          "correct": false,
-          "irrelevantSuccess": true,
+          "correct": true,
+          "irrelevantSuccess": false,
           "noisy": false
         },
         {
           "id": "yoast-graph-boilerplate",
           "needle": "",
           "goldSuccess": false,
-          "success": true,
-          "via": "hydration",
+          "success": false,
+          "via": "markdown",
           "relevantOk": true,
-          "correct": false,
-          "irrelevantSuccess": true,
+          "correct": true,
+          "irrelevantSuccess": false,
           "noisy": false
         },
         {
@@ -1218,7 +1465,7 @@
           "noisy": false
         }
       ],
-      "durationMs": 29
+      "durationMs": 39
     },
     "extraction-heal": {
       "name": "extraction-heal",
@@ -1549,147 +1796,79 @@
           }
         }
       ],
-      "durationMs": 11
+      "durationMs": 8
     },
     "toolgen-validity": {
       "name": "toolgen-validity",
       "metrics": {
         "fixtures": 12,
-        "shippedSelectors": 34,
-        "badSelectors": 14,
-        "zeroMatch": 10,
-        "overBroad": 4,
-        "badRate": 0.4118,
+        "shippedSelectors": 20,
+        "badSelectors": 0,
+        "zeroMatch": 0,
+        "overBroad": 0,
+        "badRate": 0,
         "goldFields": 27,
         "correctFields": 18,
         "fieldRecall": 0.6667,
-        "llmCalls": 12,
+        "llmCalls": 20,
         "errors": 0
       },
       "cases": [
         {
           "id": "broken-class",
-          "shipped": 2,
-          "bad": [
-            {
-              "field": "price",
-              "selector": ".product-price__amount",
-              "matches": 0
-            }
-          ],
+          "shipped": 1,
+          "bad": [],
           "correctFields": 1,
-          "llmCalls": 1
+          "llmCalls": 2
         },
         {
           "id": "broken-fallbacks",
-          "shipped": 5,
-          "bad": [
-            {
-              "field": "title",
-              "selector": "h1.product-name",
-              "matches": 0
-            },
-            {
-              "field": "title",
-              "selector": "#title",
-              "matches": 0
-            },
-            {
-              "field": "price",
-              "selector": ".price-box .amount",
-              "matches": 0
-            }
-          ],
+          "shipped": 2,
+          "bad": [],
           "correctFields": 2,
           "llmCalls": 1
         },
         {
           "id": "fenced-with-prose",
-          "shipped": 2,
-          "bad": [
-            {
-              "field": "author",
-              "selector": "div.meta span",
-              "matches": 2
-            }
-          ],
+          "shipped": 1,
+          "bad": [],
           "correctFields": 1,
-          "llmCalls": 1
+          "llmCalls": 2
         },
         {
           "id": "hallucinated-testid",
-          "shipped": 4,
-          "bad": [
-            {
-              "field": "name",
-              "selector": "[data-testid=\"product-name\"]",
-              "matches": 0
-            },
-            {
-              "field": "price",
-              "selector": "[data-testid=\"product-price\"]",
-              "matches": 0
-            }
-          ],
+          "shipped": 2,
+          "bad": [],
           "correctFields": 2,
           "llmCalls": 1
         },
         {
           "id": "invalid-syntax",
-          "shipped": 2,
-          "bad": [
-            {
-              "field": "price",
-              "selector": "span[data-price",
-              "matches": 0
-            }
-          ],
+          "shipped": 1,
+          "bad": [],
           "correctFields": 1,
-          "llmCalls": 1
+          "llmCalls": 2
         },
         {
           "id": "job-mixed",
-          "shipped": 3,
-          "bad": [
-            {
-              "field": "location",
-              "selector": ".meta span",
-              "matches": 3
-            },
-            {
-              "field": "salary",
-              "selector": "span.salary",
-              "matches": 0
-            }
-          ],
+          "shipped": 1,
+          "bad": [],
           "correctFields": 1,
-          "llmCalls": 1
+          "llmCalls": 2
         },
         {
           "id": "listing-multi",
-          "shipped": 3,
-          "bad": [
-            {
-              "field": "ratings",
-              "selector": "li.result .stars",
-              "matches": 0
-            }
-          ],
+          "shipped": 2,
+          "bad": [],
           "correctFields": 2,
-          "llmCalls": 1
+          "llmCalls": 2
         },
         {
           "id": "over-broad-price",
-          "shipped": 2,
-          "bad": [
-            {
-              "field": "price",
-              "selector": "span",
-              "matches": 4
-            }
-          ],
+          "shipped": 1,
+          "bad": [],
           "correctFields": 1,
-          "llmCalls": 1
+          "llmCalls": 2
         },
         {
           "id": "pdp-all-good",
@@ -1700,29 +1879,17 @@
         },
         {
           "id": "repair-fixes",
-          "shipped": 2,
-          "bad": [
-            {
-              "field": "price",
-              "selector": "span.current-price",
-              "matches": 0
-            }
-          ],
+          "shipped": 1,
+          "bad": [],
           "correctFields": 1,
-          "llmCalls": 1
+          "llmCalls": 2
         },
         {
           "id": "sticky-duplicate-price",
-          "shipped": 2,
-          "bad": [
-            {
-              "field": "price",
-              "selector": ".price",
-              "matches": 2
-            }
-          ],
+          "shipped": 1,
+          "bad": [],
           "correctFields": 1,
-          "llmCalls": 1
+          "llmCalls": 2
         },
         {
           "id": "truncated-output",
@@ -1732,60 +1899,1474 @@
           "llmCalls": 1
         }
       ],
-      "durationMs": 14
+      "durationMs": 13
+    },
+    "learning": {
+      "name": "learning",
+      "metrics": {
+        "fixtures": 23,
+        "learnableCases": 11,
+        "learnedRate": 1,
+        "costRatio": 0.0203,
+        "staleWrong": 0,
+        "staleWrongNoNeedle": 0,
+        "staleCases": 9,
+        "staleRecovered": 9,
+        "run2CorrectRate": 1,
+        "unlearnableReplayed": 0,
+        "errors": 0
+      },
+      "cases": [
+        {
+          "id": "learn-graphql-post-slug",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-hydration-then-replay",
+          "category": "learnable",
+          "run1": {
+            "via": "hydration",
+            "success": true,
+            "costUsd": 0.002,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-nested-ids",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-nn-api-id-agrees",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-nn-api-uuid-ids",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-nn-extract-slug-title",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "extract",
+            "success": true,
+            "costUsd": 0.002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": true,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-query-param-needle",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-spa-rest-product",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "api-replay",
+            "success": true,
+            "costUsd": 0.0002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "api-replay",
+                "ok": true,
+                "artifact": {
+                  "kind": "api",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-ssr-article-extract",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "extract",
+            "success": true,
+            "costUsd": 0.002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": true,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-ssr-job-extract",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "extract",
+            "success": true,
+            "costUsd": 0.002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": true,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "learn-ssr-recipe-extract",
+          "category": "learnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "extract",
+            "success": true,
+            "costUsd": 0.002,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": true,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": true
+                }
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-api-error-200",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-api-moved",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-extract-redesign",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.062,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": false,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-extract-wrong-element",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": false,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-nn-api-cached-other-id",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-nn-extract-related-sku",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": false,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-nn-extract-sibling-widget",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "learnedApi": false,
+            "learnedExtractor": true,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.052,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 2,
+                "via": "extract",
+                "ok": false,
+                "artifact": {
+                  "kind": "extractor",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-nn-graphql-ignores-slug",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "stale-nn-query-id-pinned-replay",
+          "category": "stale",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.0422,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false,
+                "artifact": {
+                  "kind": "api",
+                  "ok": false
+                }
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "unlearn-agent-fails",
+          "category": "unlearnable",
+          "run1": {
+            "via": "none",
+            "success": false,
+            "costUsd": 0.042,
+            "learnedApi": false,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "none",
+            "success": false,
+            "costUsd": 0.042,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": false
+              },
+              {
+                "tier": 6,
+                "via": "skip",
+                "ok": false
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "unlearn-internal-id-graphql",
+          "category": "unlearnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "learnedApi": true,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.042,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        },
+        {
+          "id": "unlearn-no-api-bad-selectors",
+          "category": "unlearnable",
+          "run1": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.062,
+            "learnedApi": false,
+            "learnedExtractor": false,
+            "correct": true
+          },
+          "run2": {
+            "via": "agent",
+            "success": true,
+            "costUsd": 0.062,
+            "attempts": [
+              {
+                "tier": 1,
+                "via": "markdown",
+                "ok": false
+              },
+              {
+                "tier": 3,
+                "via": "agent",
+                "ok": true
+              }
+            ],
+            "correct": true
+          },
+          "wrong": false,
+          "correct": true
+        }
+      ],
+      "durationMs": 55
+    },
+    "learn-settle": {
+      "name": "learn-settle",
+      "metrics": {
+        "fixtures": 22,
+        "spaCases": 12,
+        "staticCases": 10,
+        "settleCapMs": 6000,
+        "spaLearnedRate": 0.9167,
+        "staticAddedWait.p95Ms": 1300,
+        "staticAddedWait.maxMs": 1300,
+        "staticWaited": 2,
+        "spaWait.p95Ms": 6000,
+        "spaWait.maxMs": 6000,
+        "targetsMet": 1,
+        "legacy.spaLearnedRate": 0.8333,
+        "legacy.staticAddedWait.p95Ms": 4990,
+        "legacy.spaWait.p95Ms": 12500,
+        "errors": 0
+      },
+      "cases": [
+        {
+          "id": "spa-analytics-heavy",
+          "kind": "spa",
+          "waitedMs": 1800,
+          "reason": "quiet",
+          "learned": false,
+          "legacyLearned": true,
+          "legacyWaitedMs": 12500,
+          "correct": false
+        },
+        {
+          "id": "spa-chained-2hop",
+          "kind": "spa",
+          "waitedMs": 4900,
+          "reason": "quiet",
+          "learned": true,
+          "legacyLearned": true,
+          "legacyWaitedMs": 4190,
+          "correct": true
+        },
+        {
+          "id": "spa-chained-3hop",
+          "kind": "spa",
+          "waitedMs": 4500,
+          "reason": "quiet",
+          "learned": true,
+          "legacyLearned": true,
+          "legacyWaitedMs": 4590,
+          "correct": true
+        },
+        {
+          "id": "spa-hydrate-late",
+          "kind": "spa",
+          "waitedMs": 4700,
+          "reason": "quiet",
+          "learned": true,
+          "legacyLearned": false,
+          "legacyWaitedMs": 3290,
+          "correct": true
+        },
+        {
+          "id": "spa-idle-callback",
+          "kind": "spa",
+          "waitedMs": 2600,
+          "reason": "quiet",
+          "learned": true,
+          "legacyLearned": true,
+          "legacyWaitedMs": 3000,
+          "correct": true
+        },
+        {
+          "id": "spa-lazy-chunk",
+          "kind": "spa",
+          "waitedMs": 3600,
+          "reason": "quiet",
+          "learned": true,
+          "legacyLearned": true,
+          "legacyWaitedMs": 3000,
+          "correct": true
+        },
+        {
+          "id": "spa-longpoll",
+          "kind": "spa",
+          "waitedMs": 3700,
+          "reason": "quiet",
+          "learned": true,
+          "legacyLearned": true,
+          "legacyWaitedMs": 12500,
+          "correct": true
+        },
+        {
+          "id": "spa-next-client-fetch",
+          "kind": "spa",
+          "waitedMs": 2100,
+          "reason": "quiet",
+          "learned": true,
+          "legacyLearned": true,
+          "legacyWaitedMs": 3890,
+          "correct": true
+        },
+        {
+          "id": "spa-skeleton-slow-api",
+          "kind": "spa",
+          "waitedMs": 5300,
+          "reason": "quiet",
+          "learned": true,
+          "legacyLearned": true,
+          "legacyWaitedMs": 7090,
+          "correct": true
+        },
+        {
+          "id": "spa-sse-stream",
+          "kind": "spa",
+          "waitedMs": 3000,
+          "reason": "quiet",
+          "learned": true,
+          "legacyLearned": true,
+          "legacyWaitedMs": 12500,
+          "correct": true
+        },
+        {
+          "id": "spa-ticker",
+          "kind": "spa",
+          "waitedMs": 6000,
+          "reason": "cap",
+          "learned": true,
+          "legacyLearned": true,
+          "legacyWaitedMs": 3000,
+          "correct": true
+        },
+        {
+          "id": "spa-timer-3s",
+          "kind": "spa",
+          "waitedMs": 4500,
+          "reason": "quiet",
+          "learned": true,
+          "legacyLearned": false,
+          "legacyWaitedMs": 3000,
+          "correct": true
+        },
+        {
+          "id": "static-analytics-at-load",
+          "kind": "static",
+          "waitedMs": 900,
+          "reason": "quiet",
+          "legacyWaitedMs": 3110,
+          "correct": true
+        },
+        {
+          "id": "static-article",
+          "kind": "static",
+          "waitedMs": 0,
+          "reason": "static",
+          "legacyWaitedMs": 3000,
+          "correct": true
+        },
+        {
+          "id": "static-docs",
+          "kind": "static",
+          "waitedMs": 0,
+          "reason": "static",
+          "legacyWaitedMs": 3000,
+          "correct": true
+        },
+        {
+          "id": "static-form",
+          "kind": "static",
+          "waitedMs": 0,
+          "reason": "static",
+          "legacyWaitedMs": 3000,
+          "correct": true
+        },
+        {
+          "id": "static-lazy-images",
+          "kind": "static",
+          "waitedMs": 0,
+          "reason": "static",
+          "legacyWaitedMs": 4990,
+          "correct": true
+        },
+        {
+          "id": "static-news-async-ads",
+          "kind": "static",
+          "waitedMs": 1300,
+          "reason": "quiet",
+          "legacyWaitedMs": 3890,
+          "correct": true
+        },
+        {
+          "id": "static-shop-cart-fetch",
+          "kind": "static",
+          "waitedMs": 0,
+          "reason": "static",
+          "legacyWaitedMs": 3490,
+          "correct": true
+        },
+        {
+          "id": "static-tiny-no-scripts",
+          "kind": "static",
+          "waitedMs": 0,
+          "reason": "static",
+          "legacyWaitedMs": 3000,
+          "correct": true
+        },
+        {
+          "id": "static-tiny-with-script",
+          "kind": "static",
+          "waitedMs": 0,
+          "reason": "static",
+          "legacyWaitedMs": 3000,
+          "correct": true
+        },
+        {
+          "id": "static-wiki",
+          "kind": "static",
+          "waitedMs": 0,
+          "reason": "static",
+          "legacyWaitedMs": 3000,
+          "correct": true
+        }
+      ],
+      "durationMs": 4
     },
     "perf": {
       "name": "perf",
       "metrics": {
         "iterations": 30,
-        "pages": 102,
-        "htmlToMarkdown.p50Ms": 0.129,
-        "htmlToMarkdown.p95Ms": 0.412,
-        "htmlToMarkdown.opsPerSec": 4520,
-        "extractEmbeddedData.p50Ms": 0.041,
-        "extractEmbeddedData.p95Ms": 0.109,
-        "extractEmbeddedData.opsPerSec": 13467,
-        "looksBlocked.p50Ms": 0.004,
-        "looksBlocked.p95Ms": 0.01,
-        "looksBlocked.opsPerSec": 148973,
-        "runExtractTool.p50Ms": 0.064,
-        "runExtractTool.p95Ms": 0.124,
-        "runExtractTool.opsPerSec": 7954
+        "pages": 206,
+        "htmlToMarkdown.p50Ms": 0.135,
+        "htmlToMarkdown.p95Ms": 0.814,
+        "htmlToMarkdown.opsPerSec": 4047,
+        "extractEmbeddedData.p50Ms": 0.046,
+        "extractEmbeddedData.p95Ms": 0.199,
+        "extractEmbeddedData.opsPerSec": 13392,
+        "looksBlocked.p50Ms": 0.159,
+        "looksBlocked.p95Ms": 0.662,
+        "looksBlocked.opsPerSec": 4076,
+        "runExtractTool.p50Ms": 0.093,
+        "runExtractTool.p95Ms": 0.161,
+        "runExtractTool.opsPerSec": 9713
       },
       "cases": [
         {
           "id": "htmlToMarkdown",
-          "p50": 0.129,
-          "p95": 0.412,
-          "opsPerSec": 4520,
-          "calls": 3060
+          "p50": 0.135,
+          "p95": 0.814,
+          "opsPerSec": 4047,
+          "calls": 6180
         },
         {
           "id": "extractEmbeddedData",
-          "p50": 0.041,
-          "p95": 0.109,
-          "opsPerSec": 13467,
-          "calls": 3060
+          "p50": 0.046,
+          "p95": 0.199,
+          "opsPerSec": 13392,
+          "calls": 6180
         },
         {
           "id": "looksBlocked",
-          "p50": 0.004,
-          "p95": 0.01,
-          "opsPerSec": 148973,
-          "calls": 1260
+          "p50": 0.159,
+          "p95": 0.662,
+          "opsPerSec": 4076,
+          "calls": 3360
         },
         {
           "id": "runExtractTool",
-          "p50": 0.064,
-          "p95": 0.124,
-          "opsPerSec": 7954,
-          "calls": 360
+          "p50": 0.093,
+          "p95": 0.161,
+          "opsPerSec": 9713,
+          "calls": 540
         }
       ],
-      "durationMs": 1019
+      "durationMs": 3015
+    },
+    "scale": {
+      "name": "scale",
+      "metrics": {
+        "samples": 150,
+        "quotaCorrect": 1,
+        "replicaContextsCorrect": 1,
+        "quotaAdmit.p50Ms": 0.0005,
+        "quotaAdmit.p95Ms": 0.0005,
+        "sessionContinues": 1,
+        "direct.p50Ms": 1.406,
+        "direct.p95Ms": 3.077,
+        "forwarded.p50Ms": 1.605,
+        "forwarded.p95Ms": 3.224,
+        "routingAdded.p50Ms": 0.199,
+        "routingAdded.p95Ms": 0.147
+      },
+      "cases": [
+        {
+          "id": "quota-concurrency",
+          "admitted": 20,
+          "expectedAdmitted": 20,
+          "opened": 3,
+          "expectedOpened": 3
+        },
+        {
+          "id": "replica-contexts",
+          "opened": 3,
+          "limit": 3,
+          "reclaimedAfterCrash": true,
+          "kinds": 5
+        }
+      ],
+      "durationMs": 599
+    },
+    "tool-surface": {
+      "name": "tool-surface",
+      "metrics": {
+        "defaultToolCount": 11,
+        "defaultListBytes": 10275,
+        "defaultBytesRatio": 0.2212,
+        "allToolCount": 69,
+        "allListBytes": 40011,
+        "phase1ToolCount": 66,
+        "phase1AllListBytes": 46446,
+        "phase1Missing": 0,
+        "targetsMet": 1
+      },
+      "cases": [
+        {
+          "id": "default/hypercrawl_linkedin_read",
+          "bytes": 487
+        },
+        {
+          "id": "default/hypercrawl_crawl",
+          "bytes": 1923
+        },
+        {
+          "id": "default/hypercrawl_data",
+          "bytes": 598
+        },
+        {
+          "id": "default/hypercrawl_acquire",
+          "bytes": 711
+        },
+        {
+          "id": "default/hypercrawl_extract",
+          "bytes": 770
+        },
+        {
+          "id": "default/hypercrawl_agent",
+          "bytes": 1031
+        },
+        {
+          "id": "default/hypercrawl_search",
+          "bytes": 786
+        },
+        {
+          "id": "default/hypercrawl_platform",
+          "bytes": 785
+        },
+        {
+          "id": "default/hypercrawl_auth",
+          "bytes": 821
+        },
+        {
+          "id": "default/hypercrawl_browser",
+          "bytes": 1635
+        },
+        {
+          "id": "default/hypercrawl_runs",
+          "bytes": 706
+        }
+      ],
+      "durationMs": 25
+    },
+    "documents": {
+      "name": "documents",
+      "metrics": {
+        "recall.pdf": 1,
+        "recall.docx": 1,
+        "recall.xlsx": 1,
+        "recall.pptx": 1,
+        "recall.doc": 1,
+        "recall.xls": 1,
+        "recall.ppt": 1,
+        "recallMin": 1,
+        "spanRecall": 1,
+        "tableCellAccuracy": 1,
+        "orderCorrect": 1,
+        "scannedCorrect": 1,
+        "metadataCorrect": 1,
+        "capsRespected": 1,
+        "crawlMarkdownOk": 1,
+        "needleFound": 1,
+        "ariaTokenRatio": 0.4451,
+        "ariaCharRatio": 0.5946,
+        "ariaPages": 6,
+        "targetsMet": 1,
+        "ocr.available": 1,
+        "ocr.offByDefault": 1,
+        "ocr.recall": 1,
+        "ocr.scannedKept": 1,
+        "xlsxDatesCorrect": 1,
+        "zip64Ok": 1,
+        "officeWorker": 1,
+        "proxyFollowed": 1,
+        "errors": 0
+      },
+      "cases": [
+        {
+          "id": "report.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "12/12",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "two-column.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "0/0",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "markdown"
+        },
+        {
+          "id": "ledger.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "12/12",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "scanned.pdf",
+          "kind": "pdf",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "0/0",
+          "scanned": true,
+          "crawlRecall": 1,
+          "dataSource": "markdown"
+        },
+        {
+          "id": "memo.docx",
+          "kind": "docx",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "12/12",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "inventory.xlsx",
+          "kind": "xlsx",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "29/29",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "transit.pptx",
+          "kind": "pptx",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "9/9",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "library-hours.doc",
+          "kind": "doc",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "0/0",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "deliveries.xls",
+          "kind": "xls",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "17/17",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "survey.ppt",
+          "kind": "ppt",
+          "recall": 1,
+          "spanRecall": 1,
+          "cells": "0/0",
+          "scanned": false,
+          "crawlRecall": 1,
+          "dataSource": "hydration",
+          "needleFound": true
+        },
+        {
+          "id": "ocr/harbour-scan.pdf",
+          "recall": 1,
+          "scanned": true,
+          "ms": 488
+        },
+        {
+          "id": "xlsx/dates",
+          "correct": "10/10"
+        },
+        {
+          "id": "zip64/inventory.xlsx",
+          "ok": true
+        },
+        {
+          "id": "worker/memo.docx",
+          "via": "worker"
+        },
+        {
+          "id": "worker/inventory.xlsx",
+          "via": "worker"
+        },
+        {
+          "id": "worker/transit.pptx",
+          "via": "worker"
+        },
+        {
+          "id": "worker/library-hours.doc",
+          "via": "worker"
+        },
+        {
+          "id": "worker/deliveries.xls",
+          "via": "worker"
+        },
+        {
+          "id": "worker/survey.ppt",
+          "via": "worker"
+        },
+        {
+          "id": "cap/maxBytes",
+          "ok": true
+        },
+        {
+          "id": "cap/maxPages",
+          "ok": true
+        },
+        {
+          "id": "cap/maxSheetRows",
+          "ok": true
+        },
+        {
+          "id": "cap/maxSheetCols",
+          "ok": true
+        },
+        {
+          "id": "cap/maxChars",
+          "ok": true
+        },
+        {
+          "id": "cap/zipBomb",
+          "ok": true,
+          "detail": "40903 bytes compressed"
+        },
+        {
+          "id": "cap/timeout",
+          "ok": true,
+          "detail": "46 ms"
+        },
+        {
+          "id": "cap/officeWorkerKill",
+          "ok": true,
+          "detail": "1701 ms"
+        },
+        {
+          "id": "cap/officeWorkerMemory",
+          "ok": true
+        },
+        {
+          "id": "aria/checkout.html",
+          "ariaTokens": 439,
+          "domTokens": 874,
+          "ratio": 0.5023
+        },
+        {
+          "id": "aria/login.html",
+          "ariaTokens": 360,
+          "domTokens": 752,
+          "ratio": 0.4787
+        },
+        {
+          "id": "aria/orders.html",
+          "ariaTokens": 1021,
+          "domTokens": 2411,
+          "ratio": 0.4235
+        },
+        {
+          "id": "aria/product.html",
+          "ariaTokens": 545,
+          "domTokens": 988,
+          "ratio": 0.5516
+        },
+        {
+          "id": "aria/search-results.html",
+          "ariaTokens": 891,
+          "domTokens": 2321,
+          "ratio": 0.3839
+        },
+        {
+          "id": "aria/settings.html",
+          "ariaTokens": 550,
+          "domTokens": 1204,
+          "ratio": 0.4568
+        },
+        {
+          "id": "aria/capturedWith",
+          "playwright": "1.61.1",
+          "chromium": "159.0.8154.6"
+        }
+      ],
+      "durationMs": 8767
     },
     "live": {
       "name": "live",
+      "skipped": true,
+      "skipReason": "set BENCH_LIVE=1 to run (needs the captured corpus)",
+      "metrics": {},
+      "cases": [],
+      "durationMs": 0
+    },
+    "live-smoke": {
+      "name": "live-smoke",
       "skipped": true,
       "skipReason": "set BENCH_LIVE=1 to run",
       "metrics": {},

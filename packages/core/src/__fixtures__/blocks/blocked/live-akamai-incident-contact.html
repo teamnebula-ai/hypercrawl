@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!-- Scrubbed from a live-corpus capture (HTTP 200): a car marketplace's Akamai block page with a support contact form and an incident number. Brand and incident id replaced. -->
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+<head>
+    <title>Example Motors - page unavailable</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="https://maxcdn.bootstrapcdn.com/bootstrap/3.3.6/css/bootstrap.min.css" crossorigin="anonymous">
+    <link href="/akamai-block/block-images/css/app.css" rel="stylesheet" type="text/css">
+</head>
+<body>
+<div class="header-background">
+    <div class="container">
+        <img src="/akamai-block/block-images/logo-blue.png" class="logo" alt="Buy New or Used Cars">
+    </div>
+</div>
+<div id="navigation-container-wrapper"></div>
+<div class="body-content container">
+    <img src="/akamai-block/block-images/error-message-icon.png" alt="">
+    <h1>We're sorry for any inconvenience, but the site is currently unavailable.</h1>
+    <div id="message">Please <a href="#">contact our support team</a> for help.</div>
+    <div id="contactform">
+        <div class="col-md-4 col-md-offset-4">
+            <form data-toggle="validator" data-testcaptcha="g-recaptcha-response" role="form" id="atcform" >
+                <div class="form-group"><input type="text" class="form-control" id="inputName" name="name" placeholder="Your Name" ></div>
+                <div class="form-group"><input type="email" class="form-control" id="inputEmail" name="email" placeholder="Email" required></div>
+                <div class="form-group"><textarea class="form-control" rows="3" id="inputComments" name="comments" placeholder="Comments"></textarea></div>
+                <div class="form-group"><div class="capatcha"><div id="botbuster" class="g-recaptcha" data-callback="onCapPass"></div></div></div>
+                <div class="form-group"><button type="submit" id="formsubmitbtn" class="btn btn-primary">Submit</button></div>
+            </form>
+        </div>
+    </div>
+    <div id="successmessage" style="display: none;">
+        <div class="alert alert-success" role="alert"> <strong>Thank you!</strong> Our engineers will investigate your issue. </div>
+    </div>
+    <div id="incidentid" >
+        <div>
+            <p>
+                <span>
+                  Incident Number: 18.4f2c9a17.1700000000.1a2b3c4
+                </span>
+            <p>
+        </div>
+    </div>
+</div>
+<script src="https://ajax.googleapis.com/ajax/libs/jquery/2.2.0/jquery.min.js"></script>
+<script src="https://www.google.com/recaptcha/api.js?render=explicit" async defer></script>
+<script src="/akamai-block/block-images/js/app.js"></script>
+</body>
+</html>

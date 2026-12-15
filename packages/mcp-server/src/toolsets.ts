@@ -109,7 +109,7 @@ export const FACADES: Facade[] = [
   {
     name: "hypercrawl_crawl",
     description:
-      "Read web pages as markdown. mode=page (default): one rendered page; actions drive it first, " +
+      "Read web pages as markdown. mode=page (default): one page, fetched plainly first and rendered only when needed (fetchFirst=false always renders); actions drive it first, " +
       "includeData adds embedded JSON. mode=public: anonymous HTTP GET only. mode=site: crawl many " +
       "pages (intent=data runs acquire per page; track=true diffs against the last crawl). mode=map: URLs only.",
     shape: {
@@ -122,6 +122,7 @@ export const FACADES: Facade[] = [
       includeData: bool(),
       backend,
       headless: bool(),
+      fetchFirst: bool(),
       maxPages: num("site/map: default 50"),
       maxDepth: num(),
       sameOrigin: bool(),
@@ -165,7 +166,7 @@ export const FACADES: Facade[] = [
       "cost and per-rung attempts; blocked=true when nothing worked.",
     shape: {
       url: z.string(), needle: str("Substring expected in the data"),
-      maxUsd: num(), maxSlotSeconds: num(), backend, headless: bool(),
+      maxUsd: num(), maxSlotSeconds: num(), backend, headless: bool(), fetchFirst: bool("false renders without the plain fetch first"),
     },
     targets: ["hypercrawl_acquire"],
   },

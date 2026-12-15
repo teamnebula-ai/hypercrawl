@@ -66,6 +66,9 @@ articles and docs that quote block messages, login pages.
 `acquireData` runs with injected fake IO (`fetchHtml` returns the fixture; an
 optional canned API replay). The result is normalized like the MCP rung runner
 and judged by the intent-aware success predicate for `{kind:"data", needle}`.
+The `text-*` fixtures cover the verified-text rung (`HYPERCRAWL_DATA_TEXT_VERIFIED`): a needle in main content
+claims success as `text-verified`; nav/footer/title-only needles, soft 404s, login walls, app shells, denial pages
+and sub-token matches must not.
 
 | Metric | Definition |
 | --- | --- |
@@ -200,7 +203,10 @@ the fixture suites; see `docs/benchmark.md` for results and methodology.
 | dataIntent.verdictCorrectRate | acquireData → normalizeWaterfall → succeeded({kind:"data", needle}) matches `gold.dataIntent.expectSuccess` (success must also contain the needle) |
 | dataIntent.irrelevantSuccess / missedSuccess | as in the data-intent suite |
 | extraction.cheapRungFieldRecall | LLM-free: gold field values present in the cheap data rung's output |
-| extraction.toolgen.* | only when an LLM is configured (`ANTHROPIC_API_KEY` / `HYPERCRAWL_LLM_PROVIDER`): toolgen + `runExtractTool` correct / wrong / abstained per gold field |
+| extraction.toolgen.* | only when an LLM is configured (`ANTHROPIC_API_KEY` / `HYPERCRAWL_LLM_PROVIDER`): toolgen + `runExtractTool` correct / wrong / abstained / accuracy per gold field (`bench/live/llm-extract.ts`). Without a provider the metrics are absent, `notMeasured["extraction.toolgen"]` says "not measured", and the gate skips them (`extraction.toolgenRan` must be 1 in both runs; accuracy may drop by 0.05 for model noise) |
+| vantage.&lt;v&gt;.block.* | block detection on a second-vantage capture vs that snapshot's block label (manual if present, else the labeller's rules) |
+| vantage.&lt;v&gt;.servedDisagreement / predDisagreement | pages paired with the primary corpus where the site served a block to one vantage only / where `looksBlocked` disagrees between the two snapshots |
+| agreement.{block,dataIntent}.{n,observed,kappa} | Cohen's kappa vs a second labeller, when a second label file exists (else `notMeasured.agreement`); an undefined kappa is omitted, never 0 |
 | corpus.* | pages scored, missing snapshots, unlabelled entries, labels written against an older capture, skipped URLs |
 
 Without the corpus (CI, fresh clones) the suite reports `skipped`. The gate checks
@@ -222,6 +228,46 @@ npm run bench:report                                                      # benc
 Re-capturing gives different pages (sites change): labels are kept per URL and
 flagged as stale (`corpus.staleLabels`) when the content hash moved.
 `BENCH_CORPUS_DIR` points the capture tool and the suite at another corpus directory.
+
+**Second vantage.** Re-capture the same URLs with a browser-like UA profile and/or
+through an outbound HTTP(S) proxy. Proxies and the browser profile are refused on the
+primary capture, so the committed manifest stays the direct, honest-bot capture.
+robots.txt is still honoured for the `HyperCrawlBench` token and the 1 request/second
+per-host limit is unchanged. Snapshots go to `bench/corpus/vantages/<name>/raw/`
+(gitignored) and the index to `bench/corpus/vantages.json` (keyed by vantage; the proxy
+is recorded as host:port, never with credentials). The live suite then reports
+`vantage.<name>.*`.
+
+```sh
+npm run bench:capture -- --from-manifest --vantage browser --ua-profile browser            # same network, browser UA
+BENCH_CAPTURE_PROXY=http://user:pass@proxy.example:8080 \
+  npm run bench:capture -- --from-manifest --vantage browser-proxy --ua-profile browser    # other network
+```
+
+**Inter-labeller agreement.** Export a stratified random sample (category x gold block
+label, proportional, at least one page per stratum) with the first labeller's answers
+hidden, have a second person fill in `blocked` / `dataIntentExpectSuccess` from the
+snapshots, and save it as `bench/corpus/labels-second.json` (or point
+`BENCH_SECOND_LABELS` at it). The live suite then reports Cohen's kappa.
+
+```sh
+npm run bench:agreement -- --export-sample /tmp/second-labels.json --n 60 --seed 42
+npm run bench:agreement -- --second /tmp/second-labels.json          # kappa for block + data-intent labels
+```
+
+Caveat: a page with no needle is either blocked or had no usable heading, so the
+needle field leaks a little about the first label; the instructions tell the second
+labeller to judge `blocked` from the snapshot first.
+
+**LLM extraction.** `npm run bench:llm-extract -- [--max-pages n] [--out file]` runs
+toolgen + extraction on every page with extraction gold and prints correct / wrong /
+abstained / accuracy, or `"accuracy": "not measured"` without a provider key.
+
+**Weekly run.** `.github/workflows/live-bench.yml` (cron Mondays 06:17 UTC +
+`workflow_dispatch`) runs live-smoke, the corpus suite when the runner has the corpus
+(`vars.BENCH_CORPUS_DIR`, `vars.LIVE_BENCH_RUNNER`; otherwise a notice and a skip),
+generates the results page into `bench/report/out/` and uploads it as an artifact. It
+needs no secrets; an `ANTHROPIC_API_KEY` secret, if one exists, turns on LLM extraction.
 
 ### 8. live-smoke (opt-in)
 

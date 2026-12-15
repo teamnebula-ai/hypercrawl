@@ -38,6 +38,7 @@ export type Tier = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type AcquireVia =
   | "api-replay"
   | "hydration"
+  | "text-verified"
   | "markdown"
   | "extract"
   | "agent"
@@ -48,8 +49,9 @@ export type AcquireVia =
 /**
  * What the caller wants from a URL. The success predicate is intent-aware:
  *  - `markdown`  — page text/markdown; the markdown floor IS success.
- *  - `data`      — structured data (API replay / hydration); the markdown floor
- *                  is NOT success. `needle`, when set, must appear in the data.
+ *  - `data`      — structured data (API replay / hydration), or a needle verified
+ *                  in the page's main text (`text-verified`, lower confidence);
+ *                  the bare markdown floor is NOT success. `needle`, when set, must appear in the data.
  *  - `extract`   — extracted fields (learned tool / agent); an empty extraction
  *                  is NOT success. `needle`, when set, must appear in the data.
  *  - `interact`  — drive the page toward `goal`; success = the agent FINISHED
@@ -76,6 +78,11 @@ export interface RungResult {
   data?: unknown;
   /** Page markdown when the rung has it (rung 0/1). */
   markdown?: string;
+  /**
+   * How far to trust the payload, in (0, 1]. Set only by rungs that are not structured
+   * data (`text-verified`); a structured win leaves it unset (implicitly 1).
+   */
+  confidence?: number;
   /** USD cost attributed to THIS rung attempt ($-priced tiers: vision, Apify, proxy). */
   costUsd: number;
   /**
@@ -106,6 +113,8 @@ export interface RungResult {
   captured?: CapturedResponse[];
   /** The page HTML this rung worked from, when it has it (extractor learning). */
   html?: string;
+  /** Which path produced the page: `fetch` (plain GET, no browser) or `render`. Set by the waterfall rung when fetch first is wired. */
+  served?: "fetch" | "render";
   /**
    * A LEARNED artifact (replay template / generated extractor) was tried in this
    * rung. `ok` = the artifact itself produced this rung's data. acquire() folds in
@@ -232,8 +241,12 @@ export interface AcquireOutcome {
   via: AcquireVia | "none";
   /** Per-rung ledger (cost attribution + why each rung was accepted/rejected). */
   attempts: AttemptRecord[];
+  /** Present only when the win was below structured-data confidence (`text-verified`). */
+  confidence?: number;
   /** What the win taught the learning loop (present only when learning hooks ran). */
   learned?: { api: boolean; extractor: boolean };
+  /** Which path served the winning page when the waterfall ran with fetch first: `fetch` (no browser) or `render`. */
+  served?: "fetch" | "render";
 }
 
 /** Default per-acquire USD cap when the caller sets none. */
@@ -689,7 +702,9 @@ export async function acquire(
         blocked: false,
         via: r.via,
         attempts,
+        ...(r.confidence !== undefined ? { confidence: r.confidence } : {}),
         ...(learned ? { learned } : {}),
+        ...(r.served ? { served: r.served } : {}),
       };
     }
 

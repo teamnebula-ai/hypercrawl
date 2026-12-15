@@ -284,7 +284,8 @@ export type { CapturedResponse, CapturedRequest };
 //   resolveToolgenClient(env)              packages/toolgen/src/provider.ts
 // ---------------------------------------------------------------------------
 
-import { egressFetch } from "../packages/core/src/egress.js";
+import { assertAllowedUrl, egressFetch } from "../packages/core/src/egress.js";
+import { proxyFetch } from "./lib/proxy-fetch.js";
 import { parseRobots, robotsCrawlDelaySeconds } from "../packages/core/src/robots.js";
 import { resolveToolgenClient } from "../packages/toolgen/src/provider.js";
 
@@ -295,14 +296,25 @@ export interface PlainFetchResult {
   body: string;
 }
 
-/** One plain HTTP GET through the project's egress-guarded fetch (public addresses only, ≤ 5 redirects). */
-export async function plainFetch(url: string, opts: { userAgent: string; timeoutMs: number; accept?: string }): Promise<PlainFetchResult> {
+/**
+ * One plain HTTP GET through the project's egress-guarded fetch (public addresses only, ≤ 5 redirects).
+ * `headers` adds request headers (a UA profile); `proxy` tunnels through an outbound HTTP(S) proxy,
+ * with every hop still held to the egress policy before the proxy is asked to dial it.
+ */
+export async function plainFetch(url: string, opts: { userAgent: string; timeoutMs: number; accept?: string; headers?: Record<string, string>; proxy?: string }): Promise<PlainFetchResult> {
+  const reqHeaders: Record<string, string> = {
+    accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+    "accept-language": "en-US,en;q=0.8",
+    ...(opts.headers ?? {}),
+    "user-agent": opts.userAgent,
+    ...(opts.accept ? { accept: opts.accept } : {}),
+  };
+  if (opts.proxy) {
+    const { "user-agent": userAgent, ...rest } = reqHeaders;
+    return proxyFetch(url, { proxy: opts.proxy, userAgent: userAgent!, headers: rest, timeoutMs: opts.timeoutMs, checkUrl: async (u) => { await assertAllowedUrl(u); } });
+  }
   const res = await egressFetch(url, {
-    headers: {
-      "user-agent": opts.userAgent,
-      accept: opts.accept ?? "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
-      "accept-language": "en-US,en;q=0.8",
-    },
+    headers: reqHeaders,
     signal: AbortSignal.timeout(opts.timeoutMs),
   });
   const headers: Array<[string, string]> = [];
@@ -330,7 +342,7 @@ export interface RenderedPage {
  * CAPTCHA solving and stealth are all OFF and the descriptive UA is kept: the
  * corpus records what an honest automated browser is served.
  */
-export async function renderPage(url: string, opts: { userAgent: string; timeoutMs: number }): Promise<RenderedPage> {
+export async function renderPage(url: string, opts: { userAgent: string; timeoutMs: number; proxy?: string }): Promise<RenderedPage> {
   const { fetchRenderedDocument } = await import("../packages/core/src/browser.js");
   let status: number | undefined;
   const doc = await fetchRenderedDocument(url, {
@@ -341,6 +353,7 @@ export async function renderPage(url: string, opts: { userAgent: string; timeout
     solveChallenge: false,
     solveCaptcha: false,
     leanLoad: true,
+    ...(opts.proxy ? { proxy: opts.proxy } : {}),
     onDocumentStatus: (s) => { status = s; },
   });
   return { html: doc.html, finalUrl: doc.finalUrl, ...(status !== undefined ? { status } : {}) };
@@ -356,13 +369,17 @@ export function configuredToolgenLlm(env: NodeJS.ProcessEnv = process.env): LlmC
 import { extractDocument as coreExtractDocument } from "../packages/core/src/documents/extract.js";
 import { withDocumentRouting, type DocumentFetcher } from "../packages/core/src/documents/fetch.js";
 import { DocumentError, type DocumentLimits } from "../packages/core/src/documents/types.js";
-export { documentFixtures, bigXlsx, manyPagesPdf, type DocFixture } from "../packages/core/src/documents/__fixtures__/generate.js";
+export { documentFixtures, bigXlsx, manyPagesPdf, scannedTextPdf, datesXlsx, toZip64, HARBOUR_SCAN_LINES, type DocFixture } from "../packages/core/src/documents/__fixtures__/generate.js";
+export { ocrAvailable } from "../packages/core/src/documents/ocr.js";
+import { parseOfficeIsolated } from "../packages/core/src/documents/office.js";
+import type { OfficeKind } from "../packages/core/src/documents/types.js";
 export { tokenRecall, spanRecall, inOrder, tableCellAccuracy } from "../packages/core/src/documents/__fixtures__/score.js";
 export { writeZip as writeZipForBench } from "../packages/core/src/documents/zip.js";
 
 export interface DocRun {
   ok: boolean;
   errorCode?: string;
+  ocrPages?: number[];
   kind?: string;
   markdown: string;
   text: string;
@@ -381,6 +398,7 @@ export async function runDocument(bytes: Uint8Array, limits: Partial<DocumentLim
     return {
       ok: true, kind: e.kind, markdown: e.markdown, text: e.text, tables: e.tables,
       ...(e.scanned !== undefined ? { scanned: e.scanned } : {}),
+      ...(e.ocrPages ? { ocrPages: e.ocrPages } : {}),
       ...(e.pages !== undefined ? { pages: e.pages } : {}),
       ...(e.pagesExtracted !== undefined ? { pagesExtracted: e.pagesExtracted } : {}),
       truncatedReasons: e.truncatedReasons,
@@ -412,4 +430,71 @@ export async function runDocumentAcquire(url: string, bytes: Uint8Array, content
   return { crawlMarkdown, dataSource: r.source, needleFound: verdict };
 }
 
+/**
+ * Office parse isolation (R7): where a fixture was parsed, and whether the worker's
+ * hard timeout and memory cap hold (hanging / allocating worker doubles).
+ */
+export async function runOfficeIsolation(kind: string, bytes: Uint8Array, double?: "hang" | "oom"): Promise<{ via?: string; errorCode?: string }> {
+  const lim = { maxBytes: 25 * 1024 * 1024, maxPages: 200, timeoutMs: double === "hang" ? 200 : 15_000, maxSheetRows: 500, maxSheetCols: 50, worker: true };
+  const iso = double
+    ? { workerModuleUrl: new URL(`../packages/core/src/documents/__fixtures__/workers/${double}-office.mjs`, import.meta.url).href, maxMemoryMb: 32 }
+    : {};
+  try {
+    const r = await parseOfficeIsolated(kind as OfficeKind, bytes, lim, iso);
+    return { via: r.via };
+  } catch (err) {
+    return { errorCode: err instanceof DocumentError ? err.code : "ERROR" };
+  }
+}
+
+/** Does a routed document fetch carry the render's proxy (residential rung)? */
+export async function documentFetchUsesRenderProxy(bytes: Uint8Array): Promise<boolean> {
+  let seen: string | undefined;
+  const fetchBytes: DocumentFetcher = async (u, o) => { seen = o.proxy; return { url: u, status: 200, contentType: "application/pdf", bytes }; };
+  const routed = withDocumentRouting(async (_u: string, _o?: { proxy?: string }) => "<html></html>", { fetchBytes, env: {} });
+  await routed("https://docs.example.test/r.pdf", { proxy: "http://proxy.example.test:8000" });
+  return seen === "http://proxy.example.test:8000";
+}
+
 export { createDriver, createPlaywrightDriverPage, snapshotToText } from "../packages/agent/src/index.js";
+
+// ---- learn-settle suite (Phase 4 R3): the learning pass's bounded SPA settle
+export {
+  NetworkActivity,
+  SETTLE_DEFAULTS,
+  settlePage,
+  type PageSignals,
+  type SettleProbe,
+  type SettleResult,
+} from "../packages/core/src/spa-settle.js";
+
+// ---------------------------------------------------------------------------
+// R5: browser-context quota shared by replicas, covering every browser kind.
+//   TenantQuotas / MemoryQuotaBackend      packages/mcp-server/src/quota.ts
+//   BROWSER_KINDS                          packages/mcp-server/src/browser-gate.ts
+// ---------------------------------------------------------------------------
+import { MemoryQuotaBackend, TenantQuotas } from "../packages/mcp-server/src/quota.js";
+import { BROWSER_KINDS } from "../packages/mcp-server/src/browser-gate.js";
+
+/**
+ * Two replicas on one shared quota store (in-memory stand-in for the Postgres
+ * table, same contract), limit 3: 20 concurrent opens of mixed kinds admit 3;
+ * a replica that dies without releasing frees its slots once the lease runs out.
+ */
+export async function replicaContextQuota(): Promise<{ opened: number; limit: number; reclaimedAfterCrash: boolean; kinds: number }> {
+  let t = 0;
+  const backend = new MemoryQuotaBackend(() => t);
+  const limits = { requestsPerMinute: 0, burst: 0, maxBrowserContexts: 3, usdPerDay: 0 };
+  const a = new TenantQuotas({ backend, now: () => t, defaults: limits, contextLeaseMs: 1_000 });
+  const b = new TenantQuotas({ backend, now: () => t, defaults: limits, contextLeaseMs: 1_000 });
+  const got = await Promise.allSettled(Array.from({ length: 20 }, (_, i) =>
+    (i % 2 ? a : b).acquireContext("bench", { kind: BROWSER_KINDS[i % BROWSER_KINDS.length] })));
+  const opened = got.filter((g) => g.status === "fulfilled").length;
+  a.dispose({ release: false });
+  b.dispose({ release: false });
+  t = 1_001;
+  const c = new TenantQuotas({ backend, now: () => t, defaults: limits, contextLeaseMs: 1_000 });
+  const after = await Promise.allSettled(Array.from({ length: 3 }, () => c.acquireContext("bench", { kind: "agent" })));
+  c.dispose();
+  return { opened, limit: 3, reclaimedAfterCrash: after.every((r) => r.status === "fulfilled"), kinds: BROWSER_KINDS.length };
+}

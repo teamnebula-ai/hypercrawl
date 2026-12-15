@@ -18,6 +18,7 @@ import { extractEmbeddedData, type EmbeddedDataRecord } from "./hydration.js";
 import { findDataResponse, type CapturedResponse } from "./network.js";
 import { htmlToMarkdown } from "./markdown.js";
 import { apiReplayCacheKey, type ResponseCache } from "./cache.js";
+import { textVerifiedEnabled, verifyNeedleInMainText } from "./verified-text.js";
 import { containsNeedle, isEmptyData, normalizeForMatch, pathTemplateOf } from "./acquire.js";
 
 export interface AcquireDeps {
@@ -41,10 +42,17 @@ export interface AcquireDeps {
   cacheScope?: string;
   /** Environment read for HYPERCRAWL_DATA_RELEVANCE. Defaults to process.env. */
   env?: Record<string, string | undefined>;
+  /**
+   * Fetch first: the page as one plain HTTP GET, already judged acceptable by the caller
+   * (status, content type, page class, body checks), or null when it is not or the GET failed.
+   * The cheap rungs (hydration, structured data, verified text) run on it before any render;
+   * the browser fetch below runs only when none of them wins. A throw is treated as null.
+   */
+  fetchPlain?: (url: string) => Promise<string | null>;
 }
 
 export interface AcquireResult {
-  source: "api-replay" | "hydration" | "markdown";
+  source: "api-replay" | "hydration" | "text-verified" | "markdown";
   data?: unknown;
   /** Every embedded record found on the page (diagnostic; may be boilerplate). */
   embedded?: EmbeddedDataRecord[];
@@ -55,6 +63,8 @@ export interface AcquireResult {
    */
   relevant?: EmbeddedDataRecord[];
   markdown?: string;
+  /** Below 1 when the win is `text-verified` rather than structured data. */
+  confidence?: number;
   learned?: boolean;
   cached?: boolean;
   /**
@@ -68,6 +78,11 @@ export interface AcquireResult {
    * caller recorded it. acquire() learns a replay template from it on success.
    */
   captured?: CapturedResponse[];
+  /**
+   * Which path produced the page the answer came from: `fetch` (a plain GET, no browser) or
+   * `render` (the browser). Absent for an API replay.
+   */
+  served?: "fetch" | "render";
 }
 
 /** Derive {host (sans leading www.), pathname} from a URL; null when unparseable. */
@@ -132,16 +147,54 @@ export async function acquireData(url: string, needle: string, deps: AcquireDeps
   }
   const stale = replayFailed ? { replayFailed: true } : {};
 
+  const servedTag = (via: "fetch" | "render") => ({ served: via });
+
+  // ── Fetch first: the cheap rungs on one plain GET of the page, before any render ──────
+  if (deps.fetchPlain) {
+    let plain: string | null = null;
+    try {
+      plain = await deps.fetchPlain(url);
+    } catch {
+      plain = null;
+    }
+    if (plain) {
+      const hit = await cheapRungs(plain, url, needle, loc, deps, permissive);
+      if (hit) return { ...hit, ...stale, served: "fetch" };
+    }
+  }
+
   // The browser tiers all share one HTML fetch.
   let html = "";
   try {
     html = await deps.fetchHtml(url);
   } catch {
     // Browser fetch failed — nothing left to inspect; return the empty floor.
-    return { source: "markdown", markdown: "", embedded: [], learned: false, ...stale };
+    return { source: "markdown", markdown: "", embedded: [], learned: false, ...stale, ...servedTag("render") };
   }
 
-  // ── Layer 2: hydration (structured data embedded in the rendered HTML) ──────
+  const cheap = await cheapRungs(html, url, needle, loc, deps, permissive);
+  if (cheap) return { ...cheap, ...stale, ...servedTag("render") };
+
+  // ── Layer 3: markdown floor (always available) ─────────────────────────────
+  const learned = await maybeLearn(url, needle, loc, deps);
+  return { source: "markdown", markdown: safeMarkdown(html), embedded: [], learned, ...stale, ...servedTag("render") };
+}
+
+/**
+ * The structured rungs on one page's HTML: hydration / JSON-LD records that carry the
+ * data (Layer 2), then the needle verified in the main text (Layer 2b, lower confidence).
+ * Null when neither wins. Shared by the plain-fetched and the rendered page so both are
+ * judged by the same rules.
+ */
+async function cheapRungs(
+  html: string,
+  url: string,
+  needle: string,
+  loc: { host: string; path: string } | null,
+  deps: AcquireDeps,
+  permissive: boolean,
+): Promise<AcquireResult | null> {
+  // ── Layer 2: hydration (structured data embedded in the HTML) ────────────────
   let embedded: EmbeddedDataRecord[] = [];
   try {
     embedded = extractEmbeddedData(html);
@@ -158,12 +211,32 @@ export async function acquireData(url: string, needle: string, deps: AcquireDeps
 
   if (relevant.length > 0) {
     const learned = await maybeLearn(url, needle, loc, deps);
-    return { source: "hydration", embedded, relevant, markdown: safeMarkdown(html), learned, ...stale };
+    return { source: "hydration", embedded, relevant, markdown: safeMarkdown(html), learned };
   }
 
-  // ── Layer 3: markdown floor (always available) ─────────────────────────────
-  const learned = await maybeLearn(url, needle, loc, deps);
-  return { source: "markdown", markdown: safeMarkdown(html), embedded: [], learned, ...stale };
+  // ── Layer 2b: verified text — the needle sits in the page's MAIN content ─────
+  // Lower-confidence than structured data, so only after every structured rung missed.
+  // HYPERCRAWL_DATA_TEXT_VERIFIED=0 turns it off.
+  if (needle !== "" && textVerifiedEnabled(deps.env ?? process.env)) {
+    let verdict: ReturnType<typeof verifyNeedleInMainText> | null = null;
+    try {
+      verdict = verifyNeedleInMainText(html, needle);
+    } catch {
+      verdict = null;
+    }
+    if (verdict?.ok) {
+      const learned = await maybeLearn(url, needle, loc, deps);
+      return {
+        source: "text-verified",
+        data: verdict.payload,
+        confidence: verdict.payload.confidence,
+        markdown: safeMarkdown(html),
+        embedded: [],
+        learned,
+      };
+    }
+  }
+  return null;
 }
 
 /**
@@ -359,9 +432,15 @@ function frameworkPayload(rec: EmbeddedDataRecord): unknown {
 export function relevantPartOf(rec: EmbeddedDataRecord, needle = ""): EmbeddedDataRecord | null {
   if (rec.source === "json-ld") {
     const kept = ldNodes(rec.data).filter((n) => isSubstantiveLdNode(n));
-    const hits = needle === "" ? kept : kept.filter((n) => containsNeedle(n, needle));
+    let hits = needle === "" ? kept : kept.filter((n) => containsNeedle(n, needle));
+    if (hits.length === 0 && needle !== "") hits = ldPageIdentityNodes(rec.data, needle);
     if (hits.length === 0) return null;
     return { source: rec.source, data: hits.length === 1 ? hits[0] : hits };
+  }
+  // Unnamed window.<x> state globals are only evidence when they carry the needle
+  // in content, not in navigation / config / i18n plumbing.
+  if (rec.source.startsWith("window.")) {
+    return needle !== "" && needleInContent(rec.data, needle) ? rec : null;
   }
   const payload = frameworkPayload(rec);
   if (needle !== "") {
@@ -369,6 +448,71 @@ export function relevantPartOf(rec: EmbeddedDataRecord, needle = ""): EmbeddedDa
     return containsNeedle(payload, needle) ? rec : null;
   }
   return contentLeaves(payload, 3) >= 3 ? rec : null;
+}
+
+/** Keys whose subtree is site chrome, never page data (substring match). */
+const CHROME_KEY = /nav|sidebar|menu|footer|header|breadcrumb|themeconfig|sitemap|toc$/i;
+
+/** Does `needle` occur in a string leaf that is not under a boilerplate or site-chrome key? */
+function needleInContent(v: unknown, needle: string, depth = 0): boolean {
+  if (depth > 40 || v === null || v === undefined) return false;
+  if (typeof v === "string") return containsNeedle(v, needle);
+  if (typeof v === "number") return containsNeedle(String(v), needle);
+  if (typeof v !== "object") return false;
+  if (Array.isArray(v)) return v.some((x) => needleInContent(x, needle, depth + 1));
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (BOILERPLATE_KEY.test(k) || CHROME_KEY.test(k)) continue;
+    if (needleInContent(x, needle, depth + 1)) return true;
+  }
+  return false;
+}
+
+/** Separators between a page title and a site name ("Title | Site", "Site - Title"). */
+const TITLE_SEPARATOR = /^\s*[|\-\u2013\u2014\u00b7:@\u2022\u00bb]\s*\S/;
+
+/** Is `value` the page title `needle`, alone or with a site name before/after a separator? */
+function isTitleOf(value: unknown, needle: string): boolean {
+  if (typeof value !== "string") return false;
+  const v = normalizeForMatch(value);
+  const n = normalizeForMatch(needle);
+  if (!n || !v) return false;
+  if (v === n) return true;
+  if (v.startsWith(n)) return TITLE_SEPARATOR.test(v.slice(n.length));
+  if (v.endsWith(n)) return TITLE_SEPARATOR.test([...v.slice(0, v.length - n.length)].reverse().join(""));
+  return false;
+}
+
+const TITLE_KEYS = ["name", "headline", "alternativeHeadline", "title"];
+
+/**
+ * With a needle and no substantive node, a JSON-LD node can still be the page's
+ * own record when it IDENTIFIES the page by that title: a WebPage-type node whose
+ * name/headline is the needle (optionally with a site-name suffix), or the last
+ * BreadcrumbList item (the current page) named by it. Site identity
+ * (WebSite/Organization), ancestor breadcrumbs and partial titles never count.
+ */
+function ldPageIdentityNodes(data: unknown, needle: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const node of ldNodes(data)) {
+    const types = typesOf(node);
+    if (types.some((t) => t.endsWith("page")) && TITLE_KEYS.some((k) => isTitleOf(node[k], needle))) {
+      out.push(node);
+      continue;
+    }
+    if (types.includes("breadcrumblist") && Array.isArray(node.itemListElement)) {
+      const items = (node.itemListElement as unknown[]).filter(
+        (x): x is Record<string, unknown> => x !== null && typeof x === "object" && !Array.isArray(x),
+      );
+      const pos = (x: Record<string, unknown>, i: number): number => (typeof x.position === "number" ? x.position : Number(x.position) || i + 1);
+      const last = items.reduce<{ item: Record<string, unknown>; p: number } | null>((best, x, i) => {
+        const p = pos(x, i);
+        return best === null || p >= best.p ? { item: x, p } : best;
+      }, null);
+      const name = last ? last.item.name ?? (last.item.item as Record<string, unknown> | undefined)?.name : undefined;
+      if (last && isTitleOf(name, needle)) out.push(last.item);
+    }
+  }
+  return out;
 }
 
 /**

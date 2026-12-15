@@ -29,6 +29,11 @@ const SHELL_ONLY = new Set(["HYPERCRAWL_SEARXNG_PROXIES", "HYPERCRAWL_NODE"]);
 const VIA_LOAD_CONFIG = new Set(["HYPERCRAWL_DATA_DIR", "HYPERCRAWL_LOG_LEVEL", "HYPERCRAWL_COOKIE_SYNC_TTL", "HYPERCRAWL_WS_HOST", "HYPERCRAWL_WS_PORT"]);
 /** Read only by live-test helpers (excluded from the scan). */
 const TEST_ONLY = new Set(["HYPERCRAWL_E2E_CODEX"]);
+/** Read only by the bench/exp experiment harness (not product config). */
+const EXPERIMENT_ONLY = new Set([
+  "HYPERCRAWL_EXP_HOLDOUT", "HYPERCRAWL_EXP_DIR", "EXP_ARM_A_ROOT", "EXP_DB_A", "EXP_DB_B",
+  "EGRESS_TEST_CHROMIUM", "PLAYWRIGHT_BROWSERS_PATH", "REVISIT_DB",
+]);
 
 function isExcluded(rel: string): boolean {
   return (
@@ -113,7 +118,8 @@ describe("env schema enforcement", () => {
 
   it("declares every env var the source reads", () => {
     const undeclared = [...reads.entries()]
-      .filter(([name]) => !STANDARD.has(name) && !isDeclaredEnvVar(name))
+      .filter(([name, files]) => !STANDARD.has(name) && !isDeclaredEnvVar(name)
+        && !(EXPERIMENT_ONLY.has(name) && files.every((f) => f.startsWith("bench/exp/"))))
       .map(([name, files]) => `${name} (${files.slice(0, 3).join(", ")})`);
     expect(undeclared, "declare these in packages/shared/src/config.ts, then run npm run gen:env").toEqual([]);
   });

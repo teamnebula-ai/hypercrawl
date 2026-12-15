@@ -3,7 +3,11 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./egress": "./src/egress.ts" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./egress": "./src/egress.ts",
+    "./documents": "./src/documents/index.ts"
+  },
   "dependencies": {
     "@hypercrawl/shared": "*",
     "cheerio": "^1.0.0",
@@ -12,7 +16,14 @@
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
     "turndown": "^7.2.0",
+    "undici": "^7.30.1",
     "unpdf": "^3.1.0"
   },
-  "devDependencies": { "@types/turndown": "^5.0.5" }
+  "devDependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
+    "@types/turndown": "^5.0.5"
+  },
+  "optionalDependencies": {
+    "tesseract.js": "7.0.0"
+  }
 }

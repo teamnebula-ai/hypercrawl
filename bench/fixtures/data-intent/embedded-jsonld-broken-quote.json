@@ -1,0 +1,1 @@
+{"url":"https://jobs.ats.example/example-analytics/8a0b5c2e","needle":"Example Analytics","gold":{"success":false,"relevant":[]},"note":"Guard (Lever-style page, live corpus irrelevant success during R1): the JSON-LD has a quote inside a string that is not escaped, so where the string ends is a guess. A guessed structure is not evidence: do not claim success from it."}

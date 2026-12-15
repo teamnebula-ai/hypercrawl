@@ -22,6 +22,7 @@
 
 import type { OrgAccount, StorageState } from "@hypercrawl/registry";
 import { blockCooldownMs, type AccountLease, type AccountLeaser, type LeaseOutcome } from "@hypercrawl/platforms";
+import { holdBrowserContext } from "./browser-gate.js";
 import { hasStoreLeases, LEASE_HOLDER, leaseConfig, leaserFor, startHeartbeat } from "./account-lease.js";
 import { IG_OPERATION_GAP_MS, IG_READ_BUDGET_MS, InstagramRequestDeferredError, instagramRetryAfterMs, limitInstagramRequestBudget, RATE_LIMIT_COOLDOWN_MS } from "./instagram-web.js";
 
@@ -160,8 +161,17 @@ export async function withAccountBrowser<T>(
 
     const started = now();
     // From here the account is driven: the budget unit is spent.
+    // One of the tenant's browser-context slots, taken before the budget unit is spent.
+    const releaseSlot = await holdBrowserContext("account", tenantId);
     report({});
-    const { page, close, cookies } = await deps.open({ proxy: account.proxyUrl, storageState: state });
+    let opened: Awaited<ReturnType<AccountBrowserDeps["open"]>>;
+    try {
+      opened = await deps.open({ proxy: account.proxyUrl, storageState: state });
+    } catch (err) {
+      releaseSlot();
+      throw err;
+    }
+    const { page, close, cookies } = opened;
     try {
       let value: T;
       try {
@@ -209,7 +219,7 @@ export async function withAccountBrowser<T>(
       await saveJar(deps, tenantId, accountId, state, cookies);
       return { ok: true, value };
     } finally {
-      await close();
+      try { await close(); } finally { releaseSlot(); }
     }
   };
 

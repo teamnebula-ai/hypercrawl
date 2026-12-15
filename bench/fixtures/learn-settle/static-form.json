@@ -1,0 +1,12 @@
+{
+  "kind": "static",
+  "note": "Contact form page",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 800,
+      "scripts": 1
+    }
+  ],
+  "requests": []
+}

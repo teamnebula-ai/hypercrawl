@@ -21,6 +21,14 @@ import {
 } from "./rung-runners.js";
 
 describe("normalizeWaterfall", () => {
+  it("maps a text-verified result through with its confidence", () => {
+    const r: AcquireResult = { source: "text-verified", data: { match: "Acme" }, confidence: 0.6, markdown: "# p" };
+    const out = normalizeWaterfall(r, {});
+    expect(out.via).toBe("text-verified");
+    expect(out.data).toEqual({ match: "Acme" });
+    expect(out.confidence).toBe(0.6);
+  });
+
   it("maps api-replay data through with source as via", () => {
     const r: AcquireResult = { source: "api-replay", data: { price: 9 } };
     expect(normalizeWaterfall(r)).toEqual({

@@ -1,0 +1,1 @@
+{"url":"https://investors.corp.example/results","needle":"Quarterly results","gold":{"success":false,"relevant":[]},"note":"Guard: the needle appears only in analytics globals (window.dataLayer, window.__ANALYTICS__). Tracking payloads are not page data."}

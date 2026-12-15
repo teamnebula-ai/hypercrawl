@@ -110,3 +110,26 @@ describe("htmlToMarkdown", () => {
     expect(md).toContain("bidDetail?docId=S-1");
   });
 });
+
+describe("htmlToMarkdown reuse", () => {
+  it("converts one document once when the crawl path asks for it again (acceptance check, body check, result)", async () => {
+    const { markdownCacheStats } = await import("./markdown.js");
+    const html = `<html><body><main><h1>Reuse ${Math.random()}</h1><p>${"Some body text. ".repeat(40)}</p></main></body></html>`;
+    const before = markdownCacheStats();
+    const a = htmlToMarkdown(html);
+    const b = htmlToMarkdown(html);
+    const c = htmlToMarkdown(html);
+    const after = markdownCacheStats();
+    expect(b).toBe(a);
+    expect(c).toBe(a);
+    expect(after.misses - before.misses).toBe(1);
+    expect(after.hits - before.hits).toBe(2);
+  });
+
+  it("keeps different documents apart and stays bounded", async () => {
+    const { markdownCacheStats } = await import("./markdown.js");
+    const outs = Array.from({ length: 40 }, (_, i) => htmlToMarkdown(`<html><body><main><h1>Doc ${i}</h1><p>unique ${i} ${"x ".repeat(30)}</p></main></body></html>`));
+    expect(new Set(outs).size).toBe(40);
+    expect(markdownCacheStats().size).toBeLessThanOrEqual(8);
+  });
+});

@@ -46,11 +46,25 @@ const ghostMetaBase = {
   generated_at: z.string(),
 };
 
+// DOM structure fingerprint stored with a selector tool (core/dom-structure.ts): lets a
+// revisit decide reuse / heal / regenerate before running the tool. Optional, so tools
+// stored before it existed parse and behave exactly as before.
+export const StructureFingerprintSchema = z.object({
+  v: z.literal(1),
+  root: z.string(),
+  nodes: z.number().int().nonnegative(),
+  regions: z.array(z.tuple([z.string(), z.string(), z.number()])),
+  sketch: z.string(),
+  deps: z.record(z.string(), z.array(z.tuple([z.string(), z.string()]))).optional(),
+});
+export type StructureFingerprintData = z.infer<typeof StructureFingerprintSchema>;
+
 // Selector-based tools (DOM extract/click/fill/navigate).
 export const SelectorsMetaSchema = z.object({
   ...ghostMetaBase,
   type: z.enum(["extract", "click", "fill", "navigate"]),
   selectors: z.record(z.string(), SelectorSetSchema),
+  structure: StructureFingerprintSchema.optional(),
 });
 export type SelectorsMeta = z.infer<typeof SelectorsMetaSchema>;
 

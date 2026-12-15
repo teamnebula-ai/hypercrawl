@@ -1,5 +1,5 @@
 import { buildLinkedInReader, type LinkedInReader } from "./linkedin-vm-read.js";
-import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState, scrapeTimeoutMs } from "@hypercrawl/core";
+import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, assertNoLinkedInStorageState, scrapeTimeoutMs, pageDeadlineAt, fetchFirst, fetchFirstEnabled, requiresIpRoyalProxy, crawlBudgetMs } from "@hypercrawl/core";
 import { GuidedLoginStore } from "./guided-login.js";
 import { installRequestDrain } from "./request-drain.js";
 import { registerRunTools, type RunToolsDeps } from "./run-tools.js";
@@ -57,7 +57,7 @@ import {
   buildBrowserCaptureAll,
   buildBrowserRenderHtml,
 } from "./browser-capture.js";
-import { buildReadRouting, type ReadRouting } from "./read-route.js";
+import { buildReadRouting, staysOnRoutedRead, type ReadRouting } from "./read-route.js";
 import {
   ALL_TOOL_TYPES,
   defaultAllowActions,
@@ -71,6 +71,7 @@ import {
   executeApplication as executeApplicationReal,
   isToolType,
   resolveAgentModel,
+  agentModelUnavailable,
   runAgent as runAgentReal,
   runSomRungReal,
   createClaudeCliComputerUseTransport,
@@ -171,6 +172,9 @@ import type { Cookie } from "@hypercrawl/bridge";
 import { extractLinkedInConnectionsUrl, extractLinkedInPeople, isLinkedInPeopleSearchUrl, linkedInJobFields } from "@hypercrawl/bridge";
 import { runDataAcquire, defaultAcquireMaxUsd, capabilityStoreFor, createPageMemo } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
+import { withBrowserContext } from "./browser-gate.js";
+import { ledgerSpend, type SpendSink } from "./spend-ledger.js";
+import { isQuotaExceeded, quotaToolResult } from "./quota.js";
 
 export interface FetchOpts {
   waitUntil?: "load" | "domcontentloaded" | "networkidle";
@@ -238,6 +242,12 @@ export interface ServerDeps {
    */
   crawlThrottle?: { wait: (url: string) => Promise<void> };
   /**
+   * One plain, egress-checked, throttled GET of a page. hypercrawl_crawl tries it before the
+   * browser (fetch first). Absent when the fetch pipeline is injected, a proxy is configured,
+   * or HYPERCRAWL_FETCH_FIRST is off: the crawl then always renders.
+   */
+  fetchPlain?: (url: string, opts?: { deadlineAt?: number | null }) => Promise<import("@hypercrawl/core").FetchedDoc>;
+  /**
    * Process-owned browser sessions. HTTP transport injects one shared store so
    * its request-scoped MCP servers can drive the same live pages.
    */
@@ -295,7 +305,8 @@ export interface ServerDeps {
    */
   tenantId: string;
   version: string;
-  generate?: (input: { url: string; html: string; fields?: string[] }) => Promise<Template>;
+  /** `onUsdCost` receives each paid model completion's cost (the daily spend ledger). */
+  generate?: (input: { url: string; html: string; fields?: string[]; onUsdCost?: (usd: number) => void }) => Promise<Template>;
   getCookies?: (domain: string) => Promise<Cookie[]>;
   /**
    * Capture / inspect stored authenticated sessions. INJECTED rather than
@@ -402,6 +413,12 @@ export interface ServerDeps {
    */
   spendBudget?: () => Promise<number | undefined>;
   /**
+   * The daily spend ledger: every model-spend path (spend-ledger.ts
+   * MODEL_SPEND_PATHS) reports its USD here. The serving process points it at
+   * the tenant's daily spend (quota.ts spendSinkFor). Unset = not accounted.
+   */
+  recordSpend?: SpendSink;
+  /**
    * Run the Batch 4 "execute application" orchestrator — the `hypercrawl_apply` tool's
    * worker. Injectable for tests (a fake avoids any browser/network, and crucially lets the
    * gate suite assert no real submit fires); when omitted, a real path opens a page on the
@@ -480,6 +497,8 @@ export { buildReadRouting, type ReadRouting } from "./read-route.js";
 export { GuidedLoginStore, createGuidedLoginStore, handleLiveRequest, LOGIN_TARGETS } from "./guided-login.js";
 export * from "./rung-runners.js";
 export * from "./quota.js";
+export * from "./browser-gate.js";
+export * from "./spend-ledger.js";
 
 /** Per-run browser-runtime selection for the default agent path (parity with capture). */
 interface RunAgentBackendOpts {
@@ -503,6 +522,9 @@ async function defaultRunAgent(
 ): Promise<AgentResult> {
   if (isLinkedInUrl(config.startUrl)) throw new Error(LINKEDIN_PROFILE_REQUIRED);
   assertNoLinkedInStorageState(config.storageState);
+  // No model credentials: fail now, before a browser opens and loads the page for nothing.
+  const unavailable = agentModelUnavailable(process.env);
+  if (unavailable) throw new Error(unavailable);
   const model = resolveAgentModel(process.env);
   const guard = createGuard(config.guard);
   const backend = backendOpts.backend ?? "playwright";
@@ -609,6 +631,39 @@ export async function defaultExecuteApplication(
   return executeApplicationReal(config, runtime);
 }
 
+/**
+ * Daily spend quota for a model run: throws QuotaExceededError when the tenant's
+ * day is spent, else returns `requested` clamped to what is left.
+ */
+async function clampToDailyBudget(deps: Pick<ServerDeps, "spendBudget">, requested: number): Promise<number> {
+  const left = deps.spendBudget ? await deps.spendBudget() : undefined;
+  return left === undefined ? requested : Math.min(requested, left);
+}
+
+/**
+ * Run one application for the current tenant, shared by the `hypercrawl_apply` MCP tool
+ * and the REST `POST /apply` route: the daily spend cap (refused when spent, maxUsd clamped
+ * to what is left), one browser-context slot (kind "apply"), and the model spend written to
+ * the daily ledger. `confirm` reaches the orchestrator VERBATIM via buildApplyConfig.
+ * Throws QuotaExceededError when a quota refuses the run.
+ */
+export async function runApplyWithBudget(
+  deps: Pick<ServerDeps, "tenantId" | "spendBudget" | "recordSpend" | "executeApplication">,
+  input: ApplyInput,
+): Promise<ApplyResultPayload> {
+  const tenantId = deps.tenantId;
+  const maxUsd = await clampToDailyBudget(deps, input.maxUsd ?? 1.0);
+  const capped = input.maxUsd !== undefined || maxUsd < 1.0;
+  const applyConfig = buildApplyConfig({ ...input, ...(capped ? { maxUsd } : {}) });
+  // Injected executeApplication (tests) takes only config; the real default path opens a
+  // page on the selected backend, drives it, runs the gate, and always closes it.
+  const result = await withBrowserContext("apply", tenantId, () => deps.executeApplication
+    ? deps.executeApplication(applyConfig)
+    : defaultExecuteApplication(applyConfig));
+  ledgerSpend(deps.recordSpend, "apply", tenantId, result.usdSpent);
+  return compactApplyResult(result);
+}
+
 /** Raw apply input shared by the `hypercrawl_apply` MCP tool and the REST `POST /apply` route. */
 export interface ApplyInput {
   url: string;
@@ -671,6 +726,8 @@ export interface AcquireRunnerOpts {
   maxSlotSeconds?: number;
   backend?: "playwright" | "puppeteer";
   headless?: boolean;
+  /** False renders without trying the plain fetch first (default: fetch first when wired). */
+  fetchFirst?: boolean;
 }
 
 /**
@@ -705,6 +762,17 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(!matched ? { reason: "Requested content was not found in the current Chrome page; no browser fallback was attempted." } : {}) };
     }
     const { needle, maxSlotSeconds, backend, headless } = opts;
+    // Fetch first (same eligibility as hypercrawl_crawl): the cheap rungs run on one plain GET
+    // before any render. A page that drives or identifies the browser keeps the render path.
+    let plainEligible =
+      Boolean(deps.fetchPlain) && opts.fetchFirst !== false && fetchFirstEnabled(process.env) &&
+      !backend && headless === undefined &&
+      !resolveProviderByUrl(url) && !staysOnRoutedRead(url) && !requiresIpRoyalProxy(url);
+    if (plainEligible && deps.resolveStorageState) {
+      try { plainEligible = !(await deps.resolveStorageState(url)); } catch { plainEligible = false; }
+    }
+    // Pages the plain fetch served, so a later pageHtml() of one reads it instead of rendering.
+    const plainPages = new Map<string, string>();
     // Daily spend quota: refuse when exhausted, else never let one acquire exceed what is left.
     const leftToday = deps.spendBudget ? await deps.spendBudget() : undefined;
     const maxUsd = leftToday === undefined ? opts.maxUsd : Math.min(opts.maxUsd ?? defaultAcquireMaxUsd(), leftToday);
@@ -774,12 +842,12 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         },
       };
       const started = Date.now();
-      const r = deps.runAgent
-        ? await deps.runAgent(cfg)
-        : await defaultRunAgent(cfg, {
+      const r = await withBrowserContext("agent", deps.tenantId, () => deps.runAgent
+        ? deps.runAgent(cfg)
+        : defaultRunAgent(cfg, {
             ...(backend !== undefined ? { backend } : {}),
             ...(headless !== undefined ? { headless } : {}),
-          });
+          }));
       return normalizeAgent(r, { slotSeconds: (Date.now() - started) / 1000 });
     };
     const runVisionRung = async (u: string, remaining?: RemainingBudget): Promise<RungResult> => {
@@ -796,13 +864,13 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...browserCheckpointFromEnv(),
       };
       const started = Date.now();
-      const r = deps.runVisionLoop ? await deps.runVisionLoop(cfg) : await runVisionLoopReal(cfg);
+      const r = await withBrowserContext("agent", deps.tenantId, () => deps.runVisionLoop ? deps.runVisionLoop(cfg) : runVisionLoopReal(cfg));
       return normalizeVision(r, { costUsd: r.usdSpent, slotSeconds: (Date.now() - started) / 1000 });
     };
     const runSomRungRunner = async (u: string, remaining?: RemainingBudget): Promise<RungResult | null> => {
       if (deps.runSom) return deps.runSom(u, remaining);
       const started = Date.now();
-      const r = await runSomRungReal({
+      const r = await withBrowserContext("agent", deps.tenantId, () => runSomRungReal({
         url: u,
         goal: dataGoal,
         // Cap on the budget LEFT after cheaper rungs (see runAgentRung).
@@ -811,7 +879,7 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
         ...(headless !== undefined ? { headless } : {}),
         ...(visionEnv.ANTHROPIC_API_KEY ? { apiKey: visionEnv.ANTHROPIC_API_KEY } : {}),
         ...somTransportFromEnv(visionProvider, visionEnv),
-      });
+      }));
       return normalizeSomRung(r, { costUsd: r.usdSpent ?? 0, slotSeconds: (Date.now() - started) / 1000 });
     };
     const outcome = await runDataAcquire(
@@ -822,6 +890,21 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
           acquireData(u, n, {
             replay: deps.replayApi ?? defaultReplayApi,
             fetchHtml: (uu) => pages.render(uu),
+            ...(plainEligible
+              ? {
+                  fetchPlain: async (uu: string) => {
+                    const { classifyCrawlBody } = await import("./site-tools.js");
+                    const ff = await fetchFirst(
+                      uu,
+                      { fetch: (x) => deps.fetchPlain!(x, { deadlineAt: Date.now() + crawlBudgetMs(process.env) }) },
+                      { reject: (h) => classifyCrawlBody(h, { rendered: false, url: uu })?.code ?? null },
+                    );
+                    if (ff.via !== "fetch") return null;
+                    plainPages.set(uu, ff.html);
+                    return ff.html;
+                  },
+                }
+              : {}),
             findApiTemplate: (d, p) => {
               if (learned?.api) return { request: learned.api };
               if (learned?.noReplay || !preApi) return null;
@@ -836,11 +919,16 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
             },
             ...(deps.responseCache ? { responseCache: deps.responseCache, cacheScope: deps.tenantId } : {}),
           }).then((r) => ({ ...r, ...(pages.captured(u) ? { captured: pages.captured(u) } : {}) })),
-        pageHtml: pages.pageHtml,
+        pageHtml: (u) => (plainPages.has(u) ? Promise.resolve(plainPages.get(u)!) : pages.pageHtml(u)),
         ...(deps.generate
           ? {
-              generateExtractor: async (u: string, html: string, fields?: string[]) =>
-                (await deps.generate!({ url: u, html, ...(fields ? { fields } : {}) })).tools,
+              generateExtractor: async (u: string, html: string, fields?: string[]) => {
+                const tenantId = deps.tenantId;
+                return (await deps.generate!({
+                  url: u, html, ...(fields ? { fields } : {}),
+                  onUsdCost: (usd) => ledgerSpend(deps.recordSpend, "toolgen", tenantId, usd),
+                })).tools;
+              },
             }
           : {}),
         onApiLearned: (u, req) => {
@@ -874,6 +962,8 @@ export function buildAcquireRunner(deps: ServerDeps): (url: string, opts?: Acqui
       deps.emitAcquireMetric ??
       ((r: AcquireRecord) => console.error(`[hypercrawl:metric] ${JSON.stringify(r)}`));
     emitMetric(toAcquireRecord(url, outcome));
+    // The ladder's paid rungs (agent, SoM, vision, specialist) are summed in costUsd.
+    ledgerSpend(deps.recordSpend, "acquire", deps.tenantId, outcome.costUsd);
     return outcome;
   };
 }
@@ -1382,6 +1472,7 @@ export function createServer(deps: ServerDeps): McpServer {
     registry: deps.registry,
     tenantId: deps.tenantId,
     runAcquire: acquireRunner,
+    ...(deps.recordSpend ? { recordSpend: deps.recordSpend } : {}),
     ...(snapshotStore
       ? {
           snapshots: {
@@ -1530,7 +1621,9 @@ export function createServer(deps: ServerDeps): McpServer {
     "hypercrawl_crawl",
     {
       description:
-        "Fetch a URL (rendered) and return LLM-ready markdown. For SPA/search portals, " +
+        "Fetch a URL and return LLM-ready markdown. Tries a plain HTTP fetch first and uses the " +
+        "rendered browser only when the fetched page is blocked, an app shell or too thin " +
+        "(`_meta.via` says which served it; fetchFirst=false always renders). For SPA/search portals, " +
         "pass waitUntil='networkidle' and actions (click/fill/wait) to drive the page before capture. " +
         "Pass includeData=true to also surface the data BEHIND the page — embedded JSON payloads " +
         "and detected frameworks — as a structured JSON block (ignored when format='html'). " +
@@ -1544,6 +1637,7 @@ export function createServer(deps: ServerDeps): McpServer {
         includeData: z.boolean().optional(),
         backend: backendSchema,
         headless: headlessSchema,
+        fetchFirst: z.boolean().optional(),
       }).catchall(z.unknown()),
     },
     async (args) => {
@@ -1566,10 +1660,38 @@ export function createServer(deps: ServerDeps): McpServer {
           }],
         };
       }
-      // null: no page clock. A number: one deadline, short values already raised.
-      const deadlineAt = budget === null ? null : Date.now() + budget;
+      // One deadline for the whole page: the caller's budget (short values already raised), else the
+      // default page budget (HYPERCRAWL_PAGE_BUDGET_MS). null only when that setting is 0.
+      const deadlineAt = pageDeadlineAt(budget);
       let html: string;
+      let via: "fetch" | "render" = "render";
+      // Why a render happened instead of the plain fetch; reported in _meta.fetchFirst.
+      let fetchFirstReason = "skipped";
       try {
+        // Fetch first: a plain GET, accepted only when it reads as a real page. Anything that
+        // drives or identifies the page (actions, waitUntil, backend, headless, html/data output),
+        // a platform route, or a stored login keeps the render path exactly as before.
+        const fetchEligible = Boolean(deps.fetchPlain) && format !== "html" && !includeData && !waitUntil &&
+          !actions?.length && !backend && headless === undefined && !isLinkedInUrl(url) &&
+          !resolveProviderByUrl(url) && !staysOnRoutedRead(url) && !requiresIpRoyalProxy(url);
+        let storedLogin = false;
+        if (fetchEligible && deps.resolveStorageState) {
+          try { storedLogin = Boolean(await deps.resolveStorageState(url)); } catch { storedLogin = true; }
+        }
+        let fetched: string | undefined;
+        if (fetchEligible && !storedLogin) {
+          const ff = await fetchFirst(
+            url,
+            { fetch: (u) => deps.fetchPlain!(u, { deadlineAt }) },
+            {
+              enabled: args.fetchFirst !== false && fetchFirstEnabled(process.env),
+              // The crawl's own body checks (challenge markers, WAF denial, soft 404, empty) would
+              // refuse this page after the fact; let the render path try instead.
+              reject: (h) => classifyCrawlBody(h, { rendered: false, url })?.code ?? null,
+            },
+          );
+          if (ff.via === "fetch") { fetched = ff.html; via = "fetch"; } else fetchFirstReason = ff.reason;
+        }
         const captureOpts = {
           actions: actions as CrawlAction[] | undefined,
           ...(backend ? { backend } : {}),
@@ -1578,7 +1700,9 @@ export function createServer(deps: ServerDeps): McpServer {
         };
         // When waitUntil is omitted, fetchCrawlHtml retries EMPTY SPA shells
         // once with `load` (prospeo #230). Explicit waitUntil is honored as-is.
-        html = waitUntil
+        html = fetched !== undefined
+          ? fetched
+          : waitUntil
           ? await deps.fetchHtml(url, { ...captureOpts, waitUntil })
           : await fetchCrawlHtml(
               (u, o) => deps.fetchHtml(u, { ...captureOpts, ...o }),
@@ -1605,7 +1729,7 @@ export function createServer(deps: ServerDeps): McpServer {
       // Same classifier as REST /v1/crawl: challenge/empty are errors, but a
       // video transcript or frames can rescue an otherwise EMPTY shell (#230).
       const { crawlWithVideoEnrichment, videoCrawlContentBlocks } = await import("./crawl-video.js");
-      const bodyProblem = classifyCrawlBody(html);
+      const bodyProblem = classifyCrawlBody(html, { url, rendered: via !== "fetch" });
       const enriched = await crawlWithVideoEnrichment(html, url);
       if (bodyProblem && bodyProblem.code !== "EMPTY") {
         return {
@@ -1633,7 +1757,10 @@ export function createServer(deps: ServerDeps): McpServer {
           content: [{ type: "text" as const, text: JSON.stringify({ url, blocked: true, ...envelope }) }],
         };
       }
-      return { content: videoCrawlContentBlocks(enriched) };
+      return {
+        content: videoCrawlContentBlocks(enriched),
+        _meta: { via, ...(via === "render" ? { fetchFirst: fetchFirstReason } : {}) },
+      };
     },
   );
 
@@ -1738,9 +1865,13 @@ export function createServer(deps: ServerDeps): McpServer {
         "matched specialist or learned memory starts higher and skips the cheap rungs. Pass " +
         "`needle` (a substring you expect in the data) to steer success: a rung whose data lacks " +
         "the needle is rejected and the climb continues. Returns the AcquireOutcome {data?, " +
-        "markdown?, tier, costUsd, slotSeconds, blocked, reason?, via, attempts} — an intent-aware " +
-        "result with a full per-rung cost ledger; a page no rung can satisfy is a LOUD blocked " +
-        "outcome, not a quiet floor.",
+        "markdown?, tier, costUsd, slotSeconds, blocked, reason?, via, confidence?, attempts} — an " +
+        "intent-aware result with a full per-rung cost ledger. When no structured data carries the " +
+        "needle but it is verified in the page's main text, via is `text-verified` with a lower " +
+        "`confidence` and data {match, text, context}; a page no rung can satisfy is a LOUD blocked " +
+        "outcome, not a quiet floor. Fetch first: the cheap rungs run on a plain HTTP GET of the page " +
+        "before any browser opens, and `served` on the result says `fetch` (no browser) or `render` " +
+        "(`fetchFirst=false` or HYPERCRAWL_FETCH_FIRST=0 always renders).",
       inputSchema: {
         url: egressUrl(),
         needle: z.string().optional(),
@@ -1748,9 +1879,10 @@ export function createServer(deps: ServerDeps): McpServer {
         maxSlotSeconds: z.number().positive().optional(),
         backend: backendSchema,
         headless: headlessSchema,
+        fetchFirst: z.boolean().optional(),
       },
     },
-    async ({ url, needle, maxUsd, maxSlotSeconds, backend, headless }) => {
+    async ({ url, needle, maxUsd, maxSlotSeconds, backend, headless, fetchFirst: fetchFirstArg }) => {
       // The full ladder wiring lives in buildAcquireRunner (shared with crawl_site);
       // this handler just runs it for one URL and wraps the AcquireOutcome as content.
       const outcome = await acquireRunner(url, {
@@ -1759,6 +1891,7 @@ export function createServer(deps: ServerDeps): McpServer {
         ...(maxSlotSeconds !== undefined ? { maxSlotSeconds } : {}),
         ...(backend ? { backend } : {}),
         ...(headless !== undefined ? { headless } : {}),
+        ...(fetchFirstArg === false ? { fetchFirst: false } : {}),
       });
       return { content: [{ type: "text" as const, text: JSON.stringify(outcome, null, 2) }] };
     },
@@ -1880,8 +2013,9 @@ export function createServer(deps: ServerDeps): McpServer {
         };
       }
       const html = await deps.fetchHtml(url);
-      const template = await deps.generate({ url, html });
-      await deps.registry.upsert(deps.tenantId, template);
+      const tenantId = deps.tenantId;
+      const template = await deps.generate({ url, html, onUsdCost: (usd) => ledgerSpend(deps.recordSpend, "toolgen", tenantId, usd) });
+      await deps.registry.upsert(tenantId, template);
       const names = template.tools.map((t) => t.name).join(", ");
       return {
         content: [
@@ -1953,8 +2087,17 @@ export function createServer(deps: ServerDeps): McpServer {
         snapshot: z.enum(["aria", "dom"]).optional(),
       },
     },
-    async ({ url, goal, driver, schema, allowDomains, allowActions, maxSteps, maxUsd, backend, headless, snapshot }) => {
+    async ({ url, goal, driver, schema, allowDomains, allowActions, maxSteps, maxUsd: requestedMaxUsd, backend, headless, snapshot }) => {
       if (isLinkedInUrl(url)) return { isError: true, content: [{ type: "text" as const, text: LINKEDIN_PROFILE_REQUIRED }] };
+      const tenantId = deps.tenantId;
+      // Daily spend quota: refused once the day is spent, else clamped to what is left.
+      let maxUsd: number;
+      try {
+        maxUsd = await clampToDailyBudget(deps, requestedMaxUsd ?? 1.0);
+      } catch (error) {
+        if (isQuotaExceeded(error)) return quotaToolResult(error);
+        throw error;
+      }
       let host: string;
       try {
         host = new URL(url).hostname.replace(/^www\./, "");
@@ -1978,7 +2121,7 @@ export function createServer(deps: ServerDeps): McpServer {
           // is a screenshot + a model call). These mirror the DOM agent's defaults so the
           // tool's budget story is consistent across drivers.
           maxSteps: maxSteps ?? 25,
-          maxUsd: maxUsd ?? 1.0,
+          maxUsd,
           ...(backend !== undefined ? { backend } : {}),
           ...(headless !== undefined ? { headless } : {}),
           apiKey: visionEnv.ANTHROPIC_API_KEY,
@@ -1987,10 +2130,12 @@ export function createServer(deps: ServerDeps): McpServer {
         };
         // Native endpoints use the configured image transport. Preserve the older
         // OpenAI-shaped loop unless the endpoint explicitly selects native HTTP.
-        const visionResult = deps.runVisionLoop
-          ? await deps.runVisionLoop(visionConfig)
+        let visionResult: VisionLoopResult;
+        try {
+          visionResult = await withBrowserContext("agent", tenantId, () => deps.runVisionLoop
+          ? deps.runVisionLoop(visionConfig)
           : visionProvider === "hermes" && visionEnv.HERMES_LLM_API !== "native"
-            ? await runHermesVisionLoopReal({
+            ? runHermesVisionLoopReal({
                 ...visionConfig,
                 hermesUrl: visionEnv.HERMES_LLM_URL!,
                 ...(visionEnv.HERMES_LLM_TOKEN
@@ -1998,7 +2143,12 @@ export function createServer(deps: ServerDeps): McpServer {
                   : {}),
                 ...(visionEnv.HERMES_LLM_MODEL ? { model: visionEnv.HERMES_LLM_MODEL } : {}),
               })
-            : await runVisionLoopReal(visionConfig);
+            : runVisionLoopReal(visionConfig));
+        } catch (error) {
+          if (isQuotaExceeded(error)) return quotaToolResult(error);
+          throw error;
+        }
+        ledgerSpend(deps.recordSpend, "agent", tenantId, visionResult.usdSpent);
         return { content: [{ type: "text" as const, text: JSON.stringify(visionResult, null, 2) }] };
       }
 
@@ -2020,7 +2170,7 @@ export function createServer(deps: ServerDeps): McpServer {
           allowDomains: allowDomains && allowDomains.length > 0 ? allowDomains : [host],
           allowActions: actions,
           maxSteps: maxSteps ?? 25,
-          maxUsd: maxUsd ?? 1.0,
+          maxUsd,
           timeoutMs: 300000,
         },
         ...(schema ? { schema } : {}),
@@ -2028,12 +2178,19 @@ export function createServer(deps: ServerDeps): McpServer {
       };
       // Injected runAgent (tests) takes only config; the real default path also honors the
       // per-job backend/headless selection (it actually opens a browser).
-      const result = deps.runAgent
-        ? await deps.runAgent(config)
-        : await defaultRunAgent(config, {
-            ...(backend !== undefined ? { backend } : {}),
-            ...(headless !== undefined ? { headless } : {}),
-          });
+      let result: AgentResult;
+      try {
+        result = await withBrowserContext("agent", tenantId, () => deps.runAgent
+          ? deps.runAgent(config)
+          : defaultRunAgent(config, {
+              ...(backend !== undefined ? { backend } : {}),
+              ...(headless !== undefined ? { headless } : {}),
+            }));
+      } catch (error) {
+        if (isQuotaExceeded(error)) return quotaToolResult(error);
+        throw error;
+      }
+      ledgerSpend(deps.recordSpend, "agent", tenantId, result.usdSpent);
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     },
   );
@@ -2095,31 +2252,26 @@ export function createServer(deps: ServerDeps): McpServer {
         return { isError: true, content: [{ type: "text" as const, text: `Invalid url: ${url}` }] };
       }
 
-      // Assemble the orchestrator config. `confirm` is threaded through VERBATIM — the gate that
-      // honors it lives in the orchestrator core, never here. We pass confirm ONLY when the
-      // caller supplied it (omitted => the orchestrator's dry-run default), so there is no place
-      // the MCP layer can accidentally default it to true.
-      const applyConfig: ExecuteApplicationConfig = buildApplyConfig({
-        url,
-        profile: profile as CreatorProfile,
-        context,
-        confirm,
-        backend,
-        headless,
-        driver,
-        storageState,
-        maxSteps,
-        maxUsd,
-      });
-
-      // Injected executeApplication (tests) takes only config; the real default path opens a
-      // page on the selected backend, drives it, runs the gate, and always closes it.
-      const result = deps.executeApplication
-        ? await deps.executeApplication(applyConfig)
-        : await defaultExecuteApplication(applyConfig);
-      return {
-        content: [{ type: "text" as const, text: JSON.stringify(compactApplyResult(result), null, 2) }],
-      };
+      // `confirm` is threaded through VERBATIM by buildApplyConfig (inside runApplyWithBudget) —
+      // the gate that honors it lives in the orchestrator core, never here.
+      try {
+        const payload = await runApplyWithBudget(deps, {
+          url,
+          profile: profile as CreatorProfile,
+          context,
+          confirm,
+          backend,
+          headless,
+          driver,
+          storageState,
+          maxSteps,
+          maxUsd,
+        });
+        return { content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
+      } catch (error) {
+        if (isQuotaExceeded(error)) return quotaToolResult(error);
+        throw error;
+      }
     },
   );
 

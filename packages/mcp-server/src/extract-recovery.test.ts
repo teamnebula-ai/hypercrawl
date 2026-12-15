@@ -58,7 +58,10 @@ describe("extractor regeneration", () => {
       promote,
     });
     expect(out).toMatchObject({ attempted: true, promoted: true, reason: "promoted" });
-    expect(promote).toHaveBeenCalledWith(candidate.tools[0]);
+    expect(promote).toHaveBeenCalledWith(expect.objectContaining({ name: candidate.tools[0]!.name }));
+    // a refreshed tool carries the structure of the page it was refreshed on
+    const promoted = promote.mock.calls[0]![0];
+    expect((promoted._ghost_meta as { structure?: { v: number } }).structure?.v).toBe(1);
   });
 
   it("rejects a candidate that drops a stored field", async () => {

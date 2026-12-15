@@ -1,0 +1,22 @@
+{
+  "kind": "spa",
+  "note": "No framework markers; a 'Loading...' shell, a silent 3.2 s setTimeout, then a fast fetch",
+  "dataUrl": "/api/late",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 10
+    },
+    {
+      "at": 3260,
+      "textLength": 2500
+    }
+  ],
+  "requests": [
+    {
+      "at": 3200,
+      "url": "/api/late",
+      "duration": 30
+    }
+  ]
+}

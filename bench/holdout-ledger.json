@@ -1,0 +1,32 @@
+[
+  {
+    "at": "2026-12-13T15:58:45.996Z",
+    "gitSha": "21c462260db05c393f2a9927461cde7aaf4e4713",
+    "purpose": "analyze /Users/ajgreen/Stash/hypercrawl-exp/holdout/live",
+    "user": "exp"
+  },
+  {
+    "at": "2026-12-13T15:58:56.852Z",
+    "gitSha": "21c462260db05c393f2a9927461cde7aaf4e4713",
+    "purpose": "analyze /Users/ajgreen/Stash/hypercrawl-exp/holdout/block-replay",
+    "user": "exp"
+  },
+  {
+    "at": "2026-12-13T18:08:55.645Z",
+    "gitSha": "59b0508d7246c8b202af2aa07f699d52f74f232a",
+    "purpose": "analyze /Users/ajgreen/Stash/hypercrawl-exp/holdout/live-p5",
+    "user": "exp"
+  },
+  {
+    "at": "2026-12-13T18:09:05.402Z",
+    "gitSha": "59b0508d7246c8b202af2aa07f699d52f74f232a",
+    "purpose": "analyze /Users/ajgreen/Stash/hypercrawl-exp/holdout/block-replay-p5",
+    "user": "exp"
+  },
+  {
+    "at": "2026-12-13T18:09:05.902Z",
+    "gitSha": "59b0508d7246c8b202af2aa07f699d52f74f232a",
+    "purpose": "analyze /Users/ajgreen/Stash/hypercrawl-exp/holdout/live",
+    "user": "exp"
+  }
+]

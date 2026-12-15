@@ -62,6 +62,34 @@ await build({
   ],
 });
 
+// The Office parse worker (core/src/documents/office.ts) imports this file by URL from
+// next to serve.mjs, so DOCX/XLSX/PPTX/DOC/XLS/PPT parse in a terminable worker thread
+// in production too. npm dependencies stay external, as for serve.mjs.
+await build({
+  absWorkingDir: root,
+  entryPoints: ["packages/core/src/documents/office-parse.ts"],
+  outfile: join(root, "packages/cli/dist/office-parse.mjs"),
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  target: "node22",
+  logLevel: "info",
+  banner: {
+    js: 'import { createRequire as __hcCreateRequire } from "node:module"; const require = __hcCreateRequire(import.meta.url);',
+  },
+  plugins: [
+    {
+      name: "externalize-non-workspace",
+      setup(b) {
+        b.onResolve({ filter: /^[^./]/ }, (args) => {
+          if (workspace.test(args.path) || nestedDependency(args.path, args.importer)) return;
+          return { path: args.path, external: true };
+        });
+      },
+    },
+  ],
+});
+
 // Entry shebang is `#!/usr/bin/env tsx`; rewrite for direct `node` / executable use.
 const bundled = await readFile(outfile, "utf8");
 const withNodeShebang = bundled.replace(/^#!.*\n/, "#!/usr/bin/env node\n");

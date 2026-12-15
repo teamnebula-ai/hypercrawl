@@ -1,6 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   recordApiTraffic,
+  RECORDER_STOP_MS,
   findDataResponse,
   type ResponseLike,
   type CapturedResponse,
@@ -172,5 +173,28 @@ describe("findDataResponse", () => {
 
   it("falls back to a non-xhr response when no xhr/fetch matches", () => {
     expect(findDataResponse([documentHit], "needle-here")).toBe(documentHit);
+  });
+});
+
+describe("recordApiTraffic.stop does not wait on a body that never ends (F2)", () => {
+  it("returns within RECORDER_STOP_MS when a response body stays open", async () => {
+    vi.useFakeTimers();
+    try {
+      const page = new FakePage();
+      const rec = recordApiTraffic(page);
+      const stream = { ...fakeResponse({ url: "https://x.test/stream" }), json: () => new Promise<never>(() => {}) };
+      page.emit(stream);
+      page.emit(fakeResponse({ url: "https://x.test/api", body: { ok: 1 } }));
+      let done = false;
+      const stopped = rec.stop().then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(RECORDER_STOP_MS - 1);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      await stopped;
+      expect(done).toBe(true);
+      expect(rec.captured.map((c) => c.url)).toEqual(["https://x.test/api"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

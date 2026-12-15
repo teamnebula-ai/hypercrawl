@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- Scrubbed from a live-corpus capture (HTTP 200): a travel site's branded reCAPTCHA Enterprise gate. Brand, site key and CSS reduced. -->
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noimageindex, nofollow, nosnippet">
+<title>Please verify that you are a real user</title>
+<script src="https://www.google.com/recaptcha/enterprise.js?onload=setupCaptcha&render=explicit" async defer></script>
+<style media="screen">.logo{display:block;width:320px;height:100px;margin:0 auto}body{text-align:center;margin:0;display:none}h1{font-family:sans-serif;font-size:24px}#captcha{display:flex}#error.hidden,#title.hidden{display:none}</style>
+</head>
+<body id="brand">
+<div id="outer">
+<div class="logo"> </div>
+<h1 id="title">Please confirm that you are a real user.</h1>
+<div id="error" class="hidden"></div>
+<div id="captcha"></div>
+</div>
+<script type="text/javascript">function processCaptcha(e){var t=new FormData;t.append("g-recaptcha-response",e);fetch("/h/bots/json/submit/sitecaptcha",{method:"POST",body:t}).then(e=>e.ok?e.json():Promise.reject("Oops! You've reached the captcha limit. Please try again after 10 minutes.")).then(e=>{window.location.reload()}).catch(e=>{showError(e)})}function showError(e){var t=document.getElementById("error");t.innerText=e,t.classList.remove("hidden")}function setupCaptcha(){grecaptcha.enterprise.render("captcha",{sitekey:"REDACTED",action:"ENTER",callback:"processCaptcha"})}</script>
+<script type="text/javascript">document.getElementById("brand").style.display="block";</script>
+</body>
+</html>

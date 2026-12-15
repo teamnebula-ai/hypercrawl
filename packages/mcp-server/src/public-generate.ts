@@ -3,12 +3,15 @@ import { looksBlocked } from "@hypercrawl/core";
 import { TemplateSchema, type Template } from "@hypercrawl/shared";
 import { fetchPublicText } from "./public-fetch.js";
 import { classifyCrawlBody } from "./site-tools.js";
+import { ledgerSpend, type SpendSink } from "./spend-ledger.js";
 
 export const publicGenerateInput = z.object({ url: z.string().url().max(2048) }).strict();
 
 export interface PublicGenerateDeps {
   tenantId: string;
-  generate?: (input: { url: string; html: string }) => Promise<Template>;
+  generate?: (input: { url: string; html: string; onUsdCost?: (usd: number) => void }) => Promise<Template>;
+  /** Daily spend ledger for the generator's model cost. */
+  recordSpend?: SpendSink;
   registry: { upsert(tenantId: string, template: Template): Promise<void> };
 }
 
@@ -25,7 +28,9 @@ export async function generatePublicTemplate(input: unknown, deps: PublicGenerat
   if (invalid) throw new Error(`Public generation ${invalid.code}: ${invalid.error}`);
   if (looksBlocked(html)) throw new Error("Public generation BLOCKED: upstream did not return readable page content");
 
-  const template = TemplateSchema.parse(await deps.generate({ url, html }));
+  const template = TemplateSchema.parse(await deps.generate({
+    url, html, onUsdCost: (usd) => ledgerSpend(deps.recordSpend, "toolgen", tenantId, usd),
+  }));
   const target = new URL(url);
   const domain = target.hostname;
   const pattern = `${domain}${target.pathname}`;

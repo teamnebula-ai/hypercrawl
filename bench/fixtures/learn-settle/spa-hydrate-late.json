@@ -1,0 +1,34 @@
+{
+  "kind": "spa",
+  "note": "React shell; bundle hydrates after 1.5 s, then a slow (2 s) data fetch renders the list",
+  "dataUrl": "/api/products",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 10,
+      "markers": [
+        "react"
+      ]
+    },
+    {
+      "at": 3550,
+      "textLength": 2500,
+      "markers": [
+        "react"
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "at": 0,
+      "url": "/static/chunk.js",
+      "type": "script",
+      "duration": 300
+    },
+    {
+      "at": 1500,
+      "url": "/api/products",
+      "duration": 2000
+    }
+  ]
+}

@@ -17,19 +17,33 @@ import { DocumentError } from "./types.js";
 
 export interface RawPdfItem { s: string; x: number; y: number; w: number; h: number }
 export interface RawPdfPage { width: number; height: number; items: RawPdfItem[]; images: number }
+/** The largest image of an image-only page, as 8-bit grey (OCR input). */
+export interface RawPdfImage { page: number; width: number; height: number; gray: Uint8Array }
 export interface RawPdf {
   numPages: number;
   title?: string;
   author?: string;
   pages: RawPdfPage[];
   timedOut: boolean;
+  /** Present when `ocrPages` > 0: page images for OCR, at most that many. */
+  images?: RawPdfImage[];
+  /** Image-only pages past the `ocrPages` cap (not collected). */
+  imagesSkipped?: number;
 }
-export interface RawPdfOptions { maxPages: number; deadline: number }
+export interface RawPdfOptions {
+  maxPages: number;
+  deadline: number;
+  /** Collect the page image of up to this many image-only pages (0 = none). */
+  ocrPages?: number;
+  /** Largest image (pixels) collected; bigger ones are skipped. */
+  ocrMaxPixels?: number;
+}
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export async function rawPdfExtract(unpdf: any, data: Uint8Array, opts: RawPdfOptions): Promise<RawPdf> {
   const pdf = await unpdf.getDocumentProxy(data, {
     isEvalSupported: false,
+    isOffscreenCanvasSupported: false,
     disableFontFace: true,
     useSystemFonts: false,
     stopAtErrors: false,
@@ -54,6 +68,40 @@ export async function rawPdfExtract(unpdf: any, data: Uint8Array, opts: RawPdfOp
       // Metadata is optional.
     }
     const pages: RawPdfPage[] = [];
+    const wantImages = opts.ocrPages ?? 0;
+    const images: RawPdfImage[] = [];
+    let imagesSkipped = 0;
+    const maxPixels = opts.ocrMaxPixels ?? 40_000_000;
+    // Decoded image object -> grey bytes (PDF.js ImageKind: 1 = 1bpp, 2 = RGB, 3 = RGBA).
+    const toGray = (img: any): Uint8Array | null => {
+      const w = img && img.width;
+      const h = img && img.height;
+      const d = img && img.data;
+      if (!w || !h || !d || w * h > maxPixels) return null;
+      const out = new Uint8Array(w * h);
+      if (img.kind === 1) {
+        const stride = (w + 7) >> 3;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          out[y * w + x] = (d[y * stride + (x >> 3)] >> (7 - (x & 7))) & 1 ? 255 : 0;
+        }
+      } else {
+        const ch = img.kind === 3 ? 4 : img.kind === 2 ? 3 : Math.round(d.length / (w * h));
+        if (ch < 1 || d.length < w * h * ch) return null;
+        for (let i = 0; i < w * h; i++) {
+          out[i] = ch >= 3 ? (d[i * ch] * 299 + d[i * ch + 1] * 587 + d[i * ch + 2] * 114) / 1000 : d[i * ch];
+        }
+      }
+      return out;
+    };
+    const getObj = (store: any, id: string): Promise<any> => new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), Math.max(0, Math.min(5_000, opts.deadline - Date.now())));
+      const done = (v: any) => { clearTimeout(timer); resolve(v); };
+      try {
+        store.get(id, done);
+      } catch {
+        done(null);
+      }
+    });
     let timedOut = false;
     const n = Math.min(pdf.numPages, opts.maxPages);
     for (let i = 1; i <= n; i++) {
@@ -68,20 +116,40 @@ export async function rawPdfExtract(unpdf: any, data: Uint8Array, opts: RawPdfOp
         const h = Math.abs(t[3]) || Math.abs(t[0]) || it.height || 10;
         items.push({ s: it.str, x: t[4], y: t[5], w: it.width || 0, h });
       }
-      let images = 0;
+      let imageCount = 0;
       const chars = items.reduce((a, it) => a + it.s.trim().length, 0);
       if (chars < 40) {
         try {
           const ops = await page.getOperatorList();
-          for (const fn of ops.fnArray) if (imageOps.has(fn)) images++;
+          const ids: string[] = [];
+          for (let k = 0; k < ops.fnArray.length; k++) {
+            if (!imageOps.has(ops.fnArray[k])) continue;
+            imageCount++;
+            const arg = ops.argsArray[k] && ops.argsArray[k][0];
+            if (typeof arg === "string") ids.push(arg);
+          }
+          // An image-only page (the same test layoutPdf uses): keep its largest image.
+          const imageOnly = items.reduce((a, it) => a + it.s.replace(/\s+/g, "").length, 0) < 10 && imageCount > 0;
+          if (imageOnly && wantImages > 0) {
+            if (images.length >= wantImages) imagesSkipped++;
+            else {
+              let best: any = null;
+              for (const id of ids) {
+                const obj = await getObj(id.startsWith("g_") ? page.commonObjs : page.objs, id);
+                if (obj && obj.width && obj.height && (!best || obj.width * obj.height > best.width * best.height)) best = obj;
+              }
+              const gray = best ? toGray(best) : null;
+              if (gray) images.push({ page: i, width: best.width, height: best.height, gray });
+            }
+          }
         } catch {
           // An unreadable operator list just leaves the count at 0.
         }
       }
-      pages.push({ width: vp.width, height: vp.height, items, images });
+      pages.push({ width: vp.width, height: vp.height, items, images: imageCount });
       try { page.cleanup(); } catch { /* best effort */ }
     }
-    return { numPages: pdf.numPages, title, author, pages, timedOut };
+    return { numPages: pdf.numPages, title, author, pages, timedOut, ...(wantImages > 0 ? { images, imagesSkipped } : {}) };
   } finally {
     try { await pdf.destroy(); } catch { /* best effort */ }
   }
@@ -138,10 +206,10 @@ function mapError(name: string | undefined, message: string): DocumentError {
  */
 export async function extractRawPdf(
   data: Uint8Array,
-  opts: { maxPages: number; timeoutMs: number; worker: boolean; maxMemoryMb?: number },
+  opts: { maxPages: number; timeoutMs: number; worker: boolean; maxMemoryMb?: number; ocrPages?: number },
 ): Promise<RawPdf> {
   const deadline = Date.now() + opts.timeoutMs;
-  const rawOpts: RawPdfOptions = { maxPages: opts.maxPages, deadline };
+  const rawOpts: RawPdfOptions = { maxPages: opts.maxPages, deadline, ...(opts.ocrPages ? { ocrPages: opts.ocrPages } : {}) };
   const url = resolveUnpdfUrl();
   if (opts.worker && url) {
     const viaWorker = await new Promise<RawPdf | "unavailable">((resolve, reject) => {

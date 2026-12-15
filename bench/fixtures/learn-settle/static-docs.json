@@ -1,0 +1,12 @@
+{
+  "kind": "static",
+  "note": "Docs page with a few scripts",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 4000,
+      "scripts": 3
+    }
+  ],
+  "requests": []
+}

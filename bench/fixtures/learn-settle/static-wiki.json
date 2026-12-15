@@ -1,0 +1,12 @@
+{
+  "kind": "static",
+  "note": "Long wiki page",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 20000,
+      "scripts": 2
+    }
+  ],
+  "requests": []
+}

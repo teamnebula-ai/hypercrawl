@@ -6,7 +6,8 @@ import { SearchMeasurement } from "./search-measurement.js";
 import { tryPublicSerp } from "./public-serp.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import { recordSearxngAttempt, validSearxngResponse } from "./searxng-health.js";
-import { crawlBudgetMs, documentFromHtml, looksBlocked, type SerpRelevanceJudge, createSerpRelevanceJudgeFromEnv, shouldRetryForJev } from "@hypercrawl/core";
+import { ledgerSpend, type SpendSink } from "./spend-ledger.js";
+import { assessBlock, classifyPage, crawlBudgetMs, documentFromHtml, looksBlocked, looksSoft404, type PageClass, type SerpRelevanceJudge, createSerpRelevanceJudgeFromEnv, shouldRetryForJev } from "@hypercrawl/core";
 import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv, serpHttpFetch } from "@hypercrawl/core";
 
 /** robots.txt matcher: given a URL's pathname, is it crawlable? */
@@ -55,6 +56,8 @@ export interface SiteToolDeps {
   httpFetch?: (url: string, init?: RequestInit) => Promise<string>;
   /** Optional advisory JEV judge for ambiguous SERP result sets. */
   serpRelevanceJudge?: SerpRelevanceJudge;
+  /** Daily spend ledger (a judge that reports costUsd is a paid model call). */
+  recordSpend?: SpendSink;
   /** Anonymous public HTTP transport; never the authenticated/session browser path. */
   publicHttpFetch?: (url: string) => Promise<string>;
   /** DB-backed snapshot store for `track` (structural — keeps this module decoupled).
@@ -141,9 +144,11 @@ function fetchOptsOf(a: ScopeArgs): { backend?: "playwright"; headless?: boolean
  *  ({blocked, attempts, error}). Adds `code` and `retryable` so a caller can filter
  *  without grepping the human message. Exported so rest-wiring uses the same table. */
 export interface CrawlEnvelope {
-  code: "CHALLENGE" | "TIMEOUT" | "BLOCKED_403" | "BLOCKED_429" | "UNREACHABLE" | "EMPTY" | "UNKNOWN";
+  code: "CHALLENGE" | "TIMEOUT" | "BLOCKED_403" | "BLOCKED_429" | "UNREACHABLE" | "EMPTY" | "APP_SHELL" | "AUTH_WALL" | "UNKNOWN";
   retryable: boolean;
   error: string;
+  /** What kind of page the body was (see core classifyPage). Set for body problems, not fetch errors. */
+  pageClass?: PageClass;
 }
 
 /** Classify a fetch failure into one of the crawl envelope codes.
@@ -204,67 +209,13 @@ const HARD_DENIAL_MARKERS = [
   "# access denied",
 ];
 
-/**
- * Soft-404 / dead-URL bodies that still carry enough boilerplate markdown to
- * pass the empty check (Sitecore "Document Not Found", IIS/ASP.NET "Most likely
- * causes", etc.). Observed on lincoln `/en-us/company` via Bright Data (#230):
- * the managed unblocker returned a real HTML error page that was incorrectly
- * treated as success content.
- */
-const SOFT_404_MARKERS = [
-  "<title>document not found</title>",
-  "document not found</title>",
-  "the resource you are looking for (or one of its dependencies) has been removed",
-  "most likely causes:", // paired with Requested URL: below
-  "the requested url was not found on this server", // Apache default 404
-  "404 error |", // Parker AEM title stub
-  "the requested page does not exist", // Regal Rexnord soft-404
-  "404 | page not found",
-];
-
-/**
- * A <title> that says the page is a 404 or missing. The marker list above only
- * catches each site's exact wording after it has been seen once; J.B. Hunt's
- * "404: Page Not Found | J.B. Hunt" (2026-12-02, #230) matched none of them and
- * came back as a silent success. Matching the title's shape covers the long tail.
- * Requires 404 next to error wording, or a page/document "not found / does not
- * exist" phrase, so a product number or a "Lost & Found" title does not trip it.
- */
-const TITLE_404 =
-  /(^|[^\d])404([^\d]|$)[^<]{0,40}(not found|error|missing|does ?n[o']t exist)|(not found|error)[^<]{0,20}(^|[^\d])404([^\d]|$)|\b(page|document|file|resource)s?\b[^<|]{0,30}?\b(not found|cannot be found|could not be found|does ?n[o']t exist|no longer exists)\b/;
-
-function titleLooks404(lower: string): boolean {
-  const title = /<title[^>]*>([^<]*)<\/title>/.exec(lower)?.[1]?.trim();
-  return Boolean(title && TITLE_404.test(title));
-}
-
-function looksSoft404(lower: string): boolean {
-  if (titleLooks404(lower)) return true;
-  if (SOFT_404_MARKERS.some((m) => lower.includes(m))) {
-    // "most likely causes:" alone is too broad; require the Sitecore/IIS companion.
-    if (lower.includes("most likely causes:") && !lower.includes("requested url")) {
-      return false;
-    }
-    return true;
-  }
-  // AEM / app "No Results Found" error pages (ODFL about URLs, 2026-11-04).
-  if (lower.includes("no results found") && lower.includes("the application has encountered")) {
-    return true;
-  }
-  // Generic multi-line "Page Not Found" shells with an auto-redirect promise.
-  if (lower.includes("page not found") && lower.includes("automatically redirect")) {
-    return true;
-  }
-  return false;
-}
-
 /** Classify a page whose fetch SUCCEEDED but whose body cannot serve the caller.
  *  A challenge marker in the body ⇒ CHALLENGE (retryable from another exit).
  *  A hard WAF denial body ⇒ BLOCKED_403 (not usable content — #230 lincoln baseline).
  *  Soft-404 boilerplate ⇒ EMPTY (dead URL, not usable company content).
  *  Empty markdown otherwise ⇒ EMPTY (retrying gets the same nothing).
  *  Returns undefined when the body carries usable content. */
-export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
+function classifyBodyProblem(html: string): CrawlEnvelope | undefined {
   // An extracted PDF/Office document: judge its text, never its words as markers.
   const doc = documentFromHtml(html);
   if (doc) {
@@ -319,6 +270,50 @@ export function classifyCrawlBody(html: string): CrawlEnvelope | undefined {
   return undefined;
 }
 
+/** Options for {@link classifyCrawlBody}. */
+export interface CrawlBodyOptions {
+  /** HTTP status of the final document, when the fetch layer kept it. */
+  status?: number;
+  /** The html is a post-render DOM. Default true: crawl fetches render in a browser. */
+  rendered?: boolean;
+  /** The requested URL (a login page requested at a login URL is not a wall). */
+  url?: string;
+}
+
+/**
+ * {@link classifyBodyProblem} plus the page class (core `classifyPage`). Bot blocks, soft-404s
+ * and empty bodies keep their existing codes and gain `pageClass`. A body the old checks
+ * accepted as content is rejected here when it is an app shell (APP_SHELL) or a sign-in wall
+ * (AUTH_WALL), instead of travelling on as ordinary content. Neither is retryable: the fetch
+ * already rendered the page, and a login wall needs an account, not another exit.
+ */
+export function classifyCrawlBody(html: string, opts: CrawlBodyOptions = {}): CrawlEnvelope | undefined {
+  const page = classifyPage(html, opts.status, { rendered: opts.rendered ?? true, ...(opts.url ? { url: opts.url } : {}) });
+  const problem = classifyBodyProblem(html);
+  if (problem) {
+    const botCode = problem.code === "CHALLENGE" || problem.code === "BLOCKED_403";
+    const pageClass: PageClass = botCode ? "bot-block" : page.class === "content" || page.class === "bot-block" ? "empty" : page.class;
+    return { ...problem, pageClass };
+  }
+  if (page.class === "app-shell") {
+    return {
+      code: "APP_SHELL",
+      retryable: false,
+      error: "upstream served an application shell: the page has no content until its JavaScript produces it",
+      pageClass: "app-shell",
+    };
+  }
+  if (page.class === "auth-wall") {
+    return {
+      code: "AUTH_WALL",
+      retryable: false,
+      error: "the page is a sign-in wall: the requested content needs an account (use a saved session for this site)",
+      pageClass: "auth-wall",
+    };
+  }
+  return undefined;
+}
+
 export type CrawlWaitUntil = "load" | "domcontentloaded" | "networkidle";
 
 /**
@@ -331,6 +326,11 @@ export type CrawlWaitUntil = "load" | "domcontentloaded" | "networkidle";
  */
 /** Least time worth starting the EMPTY-shell `load` retry with: a second ladder. */
 export const CRAWL_EMPTY_RETRY_MIN_MS = 10_000;
+/**
+ * A first render that took longer than this is not repeated with `load`: the time went on a
+ * challenge wait or a slow navigation, and a second identical render spends it again.
+ */
+export const CRAWL_EMPTY_RETRY_MAX_FIRST_MS = 8_000;
 
 export async function fetchCrawlHtml(
   fetchHtml: (url: string, opts?: { waitUntil?: CrawlWaitUntil; deadlineAt?: number | null }) => Promise<string>,
@@ -343,14 +343,23 @@ export async function fetchCrawlHtml(
   // null means the caller set no page clock.
   const now = opts.now ?? Date.now;
   const deadlineAt = opts.deadlineAt === null ? null : opts.deadlineAt ?? now() + crawlBudgetMs();
+  const startedAt = now();
   const first = await fetchHtml(url, {
     ...(opts.waitUntil ? { waitUntil: opts.waitUntil } : {}),
     deadlineAt,
   });
   if (opts.waitUntil) return first;
   // Boilerplate soft-404 / WAF pages already have markdown — do not re-fetch.
-  if (htmlToMarkdown(first).trim()) return first;
-  if (classifyCrawlBody(first)?.code !== "EMPTY") return first;
+  // An app shell still carries a little markdown ("Loading...") but is not the page: render it.
+  // An auth wall is never retried; a second render of a login page is the same login page.
+  const problem = classifyCrawlBody(first, { rendered: false });
+  if (problem?.code !== "APP_SHELL" && htmlToMarkdown(first).trim()) return first;
+  if (problem?.code !== "EMPTY" && problem?.code !== "APP_SHELL") return first;
+  // A bot-block page (captcha gate, denial) is empty because it is blocked, not because the
+  // page has not loaded yet; `load` returns the same gate. Only a bare shell can fill in.
+  if (assessBlock(first).reasons.some((r) => !r.startsWith("shell:"))) return first;
+  // The first render already spent its time (challenge wait, slow navigation): do not repeat it.
+  if (now() - startedAt > CRAWL_EMPTY_RETRY_MAX_FIRST_MS) return first;
   // Too little budget left for a second ladder: the EMPTY first body stands, and
   // the caller reports it as EMPTY rather than hanging past the deadline.
   if (deadlineAt !== null && deadlineAt - now() < CRAWL_EMPTY_RETRY_MIN_MS) return first;
@@ -668,7 +677,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
             return { url: v.url, ok: false, error: v.error, code: env.code, retryable: env.retryable };
           }
           const html = htmlByUrl.get(v.url) ?? "";
-          const env = classifyCrawlBody(html);
+          const env = classifyCrawlBody(html, { url: v.url });
           if (env) return { url: v.url, ok: false, ...env };
           const markdown = htmlToMarkdown(html);
           const hash = contentHash(markdown);
@@ -902,6 +911,7 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
         hits = (relevant.length > 0 ? relevant : contextual).slice(0, s.maxResults ?? 10);
         if (hits.length > 0 && serpRelevanceJudge) {
           const relevance = await serpRelevanceJudge.assess(s.query, hits);
+          ledgerSpend(deps.recordSpend, "serp_judge", deps.tenantId, relevance.costUsd);
           if (shouldRetryForJev(relevance)) hits = [];
         }
         const acceptedCount = hits.length;

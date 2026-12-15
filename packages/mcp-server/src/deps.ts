@@ -19,12 +19,15 @@ import {
   isIpRoyalPaused,
   requiresIpRoyalProxy,
   crawlThrottleFromEnv,
+  fetchFirstEnabled,
+  envProxyPoolUrls,
   DEFAULT_CRAWL_DELAY_MS,
   RobotsDelayCache,
   robotsTextFetchFromEnv,
   type RobotsTextFetch,
   fetchWithEscalation,
   crawlBudgetMs,
+  pageBudgetMs,
   looksBlocked,
   solverFromEnv,
   unblockerFetch as runUnblocker,
@@ -42,6 +45,7 @@ import { buildAccountCaptures } from "./account-capture.js";
 import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
 import type { ServerDeps } from "./index.js";
 import { currentTenant } from "./tenant-context.js";
+import { makePlainFetch } from "./plain-fetch.js";
 import { buildReadRouting, ladderOverrides, staysOnRoutedRead, X_PAGE_REFUSED } from "./read-route.js";
 import { residentialGateFromEnv } from "./proxy-route.js";
 
@@ -230,8 +234,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       // One deadline for every rung of this page (#230 AC5): without it direct +
       // residential + unblocker each spend their own full timeout in series.
       // null means this crawl set no page clock: each rung keeps its own
-      // timeout. undefined still uses the 55s default (#230 AC5).
-      deadlineAt: fopts?.deadlineAt === null ? undefined : fopts?.deadlineAt ?? Date.now() + crawlBudgetMs(env),
+      // timeout. undefined uses the 55s ladder default (#230 AC5), capped by the
+      // default page budget (HYPERCRAWL_PAGE_BUDGET_MS) when that is set.
+      deadlineAt: fopts?.deadlineAt === null ? undefined : fopts?.deadlineAt ?? Date.now() + Math.min(crawlBudgetMs(env), pageBudgetMs(env) ?? Infinity),
       ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
       ...(residentialRouter ? { residentialGate: residentialRouter.gate } : {}),
       onRungError: (rung, error) => {
@@ -373,6 +378,13 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     fetchPage,
     collectorRead,
     ...(escalationThrottle ? { crawlThrottle: escalationThrottle } : {}),
+    // Fetch first (hypercrawl_crawl): a plain GET under the egress policy and the same throttle.
+    // Not wired when the whole fetch pipeline is injected (tests, callers with their own recovery),
+    // when an egress proxy is configured (the deployment hides its own address; the render path
+    // routes through it), or when HYPERCRAWL_FETCH_FIRST turns it off.
+    ...(!opts.fetchHtml && fetchFirstEnabled(env) && !env.HYPERCRAWL_PROXY?.trim() && envProxyPoolUrls(env).length === 0
+      ? { fetchPlain: makePlainFetch({ ...(escalationThrottle ? { throttle: escalationThrottle } : {}) }) }
+      : {}),
     registry,
     responseCache,
     extractCache,

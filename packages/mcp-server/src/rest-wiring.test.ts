@@ -55,15 +55,36 @@ describe("buildRestFacadeDeps", () => {
     expect(deadlineAt!).toBeLessThanOrEqual(Date.now() + 170_000);
   });
 
-  it("crawl sets no page deadline when the caller omits budgetMs", async () => {
+  it("crawl uses the default page budget when the caller omits budgetMs (F2)", async () => {
     let deadlineAt: number | null | undefined;
+    const started = Date.now();
     const deps = fakeDeps("<h1>Title</h1><p>Enough body text to skip the empty-shell retry.</p>");
     deps.fetchHtml = async (_url, opts) => {
       deadlineAt = opts?.deadlineAt;
       return "<h1>Title</h1><p>Enough body text to skip the empty-shell retry.</p>";
     };
     const rest = buildRestFacadeDeps(deps, {});
-    await rest.crawl("https://x.test/", { budgetMs: null });
+    await rest.crawl("https://x.test/", {});
+    expect(deadlineAt).toBeGreaterThanOrEqual(started + 30_000);
+    expect(deadlineAt!).toBeLessThanOrEqual(Date.now() + 30_000);
+  });
+
+  it("crawl sets no page deadline when the page budget setting is 0", async () => {
+    let deadlineAt: number | null | undefined;
+    const deps = fakeDeps("<h1>Title</h1><p>Enough body text to skip the empty-shell retry.</p>");
+    deps.fetchHtml = async (_url, opts) => {
+      deadlineAt = opts?.deadlineAt;
+      return "<h1>Title</h1><p>Enough body text to skip the empty-shell retry.</p>";
+    };
+    const prior = process.env.HYPERCRAWL_PAGE_BUDGET_MS;
+    process.env.HYPERCRAWL_PAGE_BUDGET_MS = "0";
+    try {
+      const rest = buildRestFacadeDeps(deps, {});
+      await rest.crawl("https://x.test/", {});
+    } finally {
+      if (prior === undefined) delete process.env.HYPERCRAWL_PAGE_BUDGET_MS;
+      else process.env.HYPERCRAWL_PAGE_BUDGET_MS = prior;
+    }
     expect(deadlineAt).toBeNull();
   });
 

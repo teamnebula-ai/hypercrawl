@@ -187,6 +187,8 @@ export function logProxyBodyUsage(opts: {
   proxyUrl: string | undefined;
   url: string;
   body: string | null;
+  /** Byte count when the body is binary (documents); wins over `body`. */
+  bytes?: number;
   env?: NodeJS.ProcessEnv;
   log?: (line: ProxyUsageLine) => void;
 }): void {
@@ -196,7 +198,7 @@ export function logProxyBodyUsage(opts: {
     at: new Date().toISOString(),
     ...currentProxyWorkload(),
     host: hostOf(opts.url),
-    bytesDown: opts.body === null ? 0 : Buffer.byteLength(opts.body),
+    bytesDown: opts.bytes ?? (opts.body === null ? 0 : Buffer.byteLength(opts.body)),
     bytesUpEstimate: opts.url.length,
     requests: 1,
     measured: "body_estimate",

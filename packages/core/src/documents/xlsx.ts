@@ -2,7 +2,8 @@
 import type { DocBlock } from "./blocks.js";
 import type { OoxmlResult } from "./docx.js";
 import type { ZipArchive } from "./zip.js";
-import { Deadline, attr, child, coreProps, findAll, kids, parseXml, relationships, textOf, type XNode } from "./xml.js";
+import { builtinDateFormat, formatExcelNumber } from "./xl-dates.js";
+import { Deadline, attr, child, coreProps, find, findAll, kids, parseXml, relationships, textOf, type XNode } from "./xml.js";
 
 /** "AB12" -> zero-based column index 27. */
 export function columnIndex(ref: string): number {
@@ -21,13 +22,48 @@ function sharedStrings(xml: string | null): string[] {
   });
 }
 
-function cellValue(c: XNode, strings: string[]): string {
+/** Cell style index -> number format code (built-in date codes or the workbook's own). */
+export function cellFormats(stylesXml: string | null): string[] {
+  if (!stylesXml) return [];
+  const root = parseXml(stylesXml);
+  const custom = new Map<number, string>();
+  for (const f of findAll(find(root, "numFmts"), "numFmt")) {
+    const id = Number(attr(f, "numFmtId"));
+    const code = attr(f, "formatCode");
+    if (Number.isInteger(id) && code !== undefined) custom.set(id, code);
+  }
+  return findAll(find(root, "cellXfs"), "xf").map((xf) => {
+    const id = Number(attr(xf, "numFmtId") ?? 0);
+    return custom.get(id) ?? builtinDateFormat(id) ?? "";
+  });
+}
+
+/** True when the workbook uses the 1904 date system. */
+export function uses1904(workbookXml: string): boolean {
+  const v = attr(find(parseXml(workbookXml), "workbookPr"), "date1904");
+  return v === "1" || v === "true";
+}
+
+interface CellContext { strings: string[]; formats: string[]; date1904: boolean }
+
+function cellValue(c: XNode, ctx: CellContext): string {
   const t = attr(c, "t");
   if (t === "inlineStr") return textOf(child(c, "is"));
   const v = textOf(child(c, "v"));
-  if (t === "s") return strings[Number(v)] ?? "";
+  if (t === "s") return ctx.strings[Number(v)] ?? "";
   if (t === "b") return v === "1" ? "TRUE" : v === "0" ? "FALSE" : v;
+  if (t === undefined || t === "n") {
+    const s = attr(c, "s");
+    return s ? formatExcelNumber(v, ctx.formats[Number(s)], ctx.date1904) : v;
+  }
   return v;
+}
+
+/** Rows of cells -> one table, dropping columns empty in every row (shared with XLS). */
+export function gridToTable(grid: string[][], maxCol: number): string[][] {
+  const width = maxCol + 1;
+  const used = Array.from({ length: width }, (_, i) => grid.some((r) => (r[i] ?? "") !== ""));
+  return grid.map((r) => Array.from({ length: width }, (_, i) => r[i] ?? "").filter((_, i) => used[i]));
 }
 
 export interface SheetLimits {
@@ -41,6 +77,8 @@ export function parseXlsx(zip: ZipArchive, deadline: Deadline, lim: SheetLimits)
   if (!wbXml) throw new Error("xlsx has no xl/workbook.xml");
   const rels = relationships(zip.text("xl/_rels/workbook.xml.rels"), "xl");
   const strings = sharedStrings(zip.text("xl/sharedStrings.xml"));
+  const stylesTarget = [...rels.values()].find((r) => /\/styles$/.test(r.type))?.target ?? "xl/styles.xml";
+  const ctx: CellContext = { strings, formats: cellFormats(zip.text(stylesTarget)), date1904: uses1904(wbXml) };
   const sheets = findAll(parseXml(wbXml), "sheet");
   const blocks: DocBlock[] = [];
   const truncated: OoxmlResult["truncated"] = [];
@@ -69,7 +107,7 @@ export function parseXlsx(zip: ZipArchive, deadline: Deadline, lim: SheetLimits)
         next = idx + 1;
         if (idx >= lim.maxCols) { mark("cols"); continue; }
         if (idx < 0) continue;
-        const v = cellValue(c, strings).trim();
+        const v = cellValue(c, ctx).trim();
         if (!v) continue;
         cells[idx] = v;
         if (idx > maxCol) maxCol = idx;
@@ -81,11 +119,7 @@ export function parseXlsx(zip: ZipArchive, deadline: Deadline, lim: SheetLimits)
       blocks.push({ type: "paragraph", text: "(empty sheet)" });
       continue;
     }
-    // Trim columns that are empty in every row.
-    const width = maxCol + 1;
-    const used = Array.from({ length: width }, (_, i) => grid.some((r) => (r[i] ?? "") !== ""));
-    const rows = grid.map((r) => Array.from({ length: width }, (_, i) => r[i] ?? "").filter((_, i) => used[i]));
-    blocks.push({ type: "table", rows });
+    blocks.push({ type: "table", rows: gridToTable(grid, maxCol) });
   }
   const props = coreProps(zip.text("docProps/core.xml"));
   return { blocks, ...props, pages: sheets.length, pagesExtracted: extracted, truncated };

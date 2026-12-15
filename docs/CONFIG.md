@@ -6,7 +6,7 @@ HyperCrawl is configured with environment variables. All are optional. Variables
 secret are never printed by `hypercrawl doctor` (it shows only set/unset and length).
 Run `hypercrawl doctor` to validate the current environment.
 
-158 variables in 20 groups.
+172 variables in 20 groups.
 
 ## Core
 
@@ -23,8 +23,11 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_RUNS_ENABLED` | `0` |  | Start background run workers in `serve` (needs DATABASE_URL and APP_DATABASE_URL). |
 | `HYPERCRAWL_ACQUIRE_MAX_USD` | `0.5` |  | Default per-acquire spend cap in USD when the caller sets none. `Infinity` disables the cap. |
 | `HYPERCRAWL_LEARNING` | `1` |  | Learn and reuse API replays and extractors per host and page pattern, so repeat runs start at the cheapest rung known to work. Set 0 to turn learning off (routing stats are still recorded). |
+| `HYPERCRAWL_LEARN_SETTLE_MAX_MS` | `6000` |  | Cap (ms) on the learning pass's settle after page load. Pages that look like single-page apps are held until network and DOM go quiet so late data requests are recorded; static pages are not held at all. |
 | `HYPERCRAWL_DATA_RELEVANCE` | `1` |  | Require extracted records to be relevant to the request. 0 restores the old any-record behaviour. |
+| `HYPERCRAWL_DATA_TEXT_VERIFIED` | `1` |  | Let a data request with a needle succeed from the page's main text when no structured data (API replay, hydration, JSON-LD) carries it. The needle must be a whole-token match in main content on a page that is not blocked, a soft 404, a login wall or an empty app shell. The result is marked `text-verified` with a lower confidence. 0 restores structured-data-only success. |
 | `HYPERCRAWL_HEAL_MIN_CONFIDENCE` | `0.7` |  | Minimum confidence for a self-healed extractor to be accepted. 0 disables the floor. |
+| `HYPERCRAWL_STRUCTURE_REUSE` | `1` |  | Check a stored extract tool's DOM structure fingerprint before running it on a revisit: and report reuse / heal / regenerate in the extract result (advisory; the tool always runs). 0 restores the behaviour before structure checks: no check, no metadata. |
 
 ## HTTP server
 
@@ -43,10 +46,11 @@ Run `hypercrawl doctor` to validate the current environment.
 | --- | --- | --- | --- |
 | `HYPERCRAWL_QUOTA_REQUESTS_PER_MINUTE` | `0` |  | Default per-tenant request rate (token bucket refill per minute) for HTTP MCP, /v1 and stdio tool calls. 0 disables the limit. |
 | `HYPERCRAWL_QUOTA_BURST` |  |  | Default token bucket capacity. Unset uses the requests/minute value. |
-| `HYPERCRAWL_QUOTA_BROWSER_CONTEXTS` | `0` |  | Default per-tenant limit on concurrent browser contexts (interactive sessions plus rendered fetches) on each replica. 0 disables the limit. |
+| `HYPERCRAWL_QUOTA_BROWSER_CONTEXTS` | `0` |  | Default per-tenant limit on concurrent browser contexts across all replicas (rendered fetches, interactive sessions, agent, apply and account browsers). Shared through Postgres when DATABASE_URL is set. 0 disables the limit. |
 | `HYPERCRAWL_QUOTA_USD_PER_DAY` | `0` |  | Default per-tenant spend cap per UTC day in USD (acquire spend plus async run cost). 0 disables the cap. |
 | `HYPERCRAWL_QUOTA_OVERRIDES` |  |  | JSON map of tenant id to quota overrides (requestsPerMinute, burst, maxBrowserContexts, usdPerDay). A hypercrawl.tenant_quotas row takes precedence. |
-| `HYPERCRAWL_QUOTA_CONTEXT_WAIT_MS` | `10000` |  | How long a rendered fetch waits for a free browser-context slot before failing with a quota error. |
+| `HYPERCRAWL_QUOTA_CONTEXT_LEASE_MS` | `60000` |  | Lease length of one browser-context slot in the shared quota store. Open contexts are renewed every third of it; a crashed replica's slots free once it passes. |
+| `HYPERCRAWL_QUOTA_CONTEXT_WAIT_MS` | `10000` |  | How long a rendered fetch, agent, apply or account browser waits for a free browser-context slot before failing with a quota error. |
 | `HYPERCRAWL_QUOTA_STORE` | `auto` |  | Where request buckets and daily spend live. auto uses Postgres when DATABASE_URL is set (correct across replicas), else process memory. |
 | `HYPERCRAWL_SESSION_STORE` | `auto` |  | Where MCP browser-session ownership is recorded. auto uses Postgres when DATABASE_URL is set, else process memory (single replica). |
 | `HYPERCRAWL_REPLICA_URL` |  |  | This replica's internal base URL. Other replicas forward requests for browser sessions this replica owns to it. Unset uses http://<bind host>:<port>. |
@@ -161,13 +165,21 @@ Run `hypercrawl doctor` to validate the current environment.
 | Variable | Default | Secret | Description |
 | --- | --- | --- | --- |
 | `HYPERCRAWL_CRAWL_BUDGET_MS` | `55000` |  | Per-page escalation ladder time budget. |
+| `HYPERCRAWL_PAGE_BUDGET_MS` | `30000` |  | Overall time budget for one page across fetch, render and escalation, used when the caller sets no timeout. A page that has not answered by then ends with TIMEOUT. 0 means no page clock. |
+| `HYPERCRAWL_CHALLENGE_WAIT_MS` | `8000` |  | Longest wait for a self-solving JS challenge (Cloudflare, AWS WAF) to clear before the page is reported blocked. |
+| `HYPERCRAWL_STATIC_BLOCK_WAIT_MS` | `3000` |  | A block page that no JS challenge can clear (captcha gate, access-denied page) and that stops changing is given up on after this long. |
+| `HYPERCRAWL_FETCH_FIRST` | `1` |  | hypercrawl_crawl and hypercrawl_acquire try a plain HTTP fetch first (acquire: hydration, structured data and verified text run on it) and render in a browser only when the fetched page is blocked, an app shell or too thin, or no cheap rung wins. Results say which path served them (_meta.via / served). 0 always renders. Skipped when an egress proxy is configured. |
 | `HYPERCRAWL_CRAWL_DELAY_MS` | `250 (serve), 0 (library)` |  | Minimum delay between requests to one host. 0 turns it off. |
 | `HYPERCRAWL_CRAWL_JITTER_MS` | `25% of the delay` |  | Random jitter added to the per-host delay. |
-| `HYPERCRAWL_DOCUMENTS` | `1` |  | Fetch and extract PDF/DOCX/XLSX/PPTX URLs as markdown in crawl and acquire. 0 renders them like any page. |
+| `HYPERCRAWL_DOCUMENTS` | `1` |  | Fetch and extract PDF/DOCX/XLSX/PPTX (and legacy DOC/XLS/PPT) URLs as markdown on every crawl path. 0 renders them like any page. |
 | `HYPERCRAWL_DOC_MAX_BYTES` | `26214400` |  | Largest document (bytes) downloaded and parsed. |
 | `HYPERCRAWL_DOC_MAX_PAGES` | `200` |  | Most PDF pages, slides or sheets extracted from one document. |
 | `HYPERCRAWL_DOC_TIMEOUT_MS` | `20000` |  | Parse time budget for one document; the PDF worker is terminated past it. |
-| `HYPERCRAWL_DOC_WORKER` | `1` |  | Parse PDFs in a terminable worker thread. 0 parses in-process under a timeout. |
+| `HYPERCRAWL_DOC_WORKER` | `1` |  | Parse PDF and Office documents in a terminable worker thread (memory cap, hard timeout). 0 parses in-process under a timeout. |
+| `HYPERCRAWL_DOC_OCR` | `0` |  | OCR image-only (scanned) PDF pages with the optional tesseract.js package. Never downloads language data. |
+| `HYPERCRAWL_DOC_OCR_MAX_PAGES` | `20` |  | Most scanned pages OCR'd per document. |
+| `HYPERCRAWL_DOC_OCR_LANG` | `eng` |  | Tesseract language(s) for OCR, e.g. eng or eng+deu. |
+| `HYPERCRAWL_DOC_OCR_LANG_PATH` |  |  | Directory with <lang>.traineddata(.gz) for OCR. Defaults to the installed @tesseract.js-data/<lang> package. |
 
 ## Search
 
@@ -265,3 +277,5 @@ Run `hypercrawl doctor` to validate the current environment.
 | `BENCH_PERF_ITERATIONS` | `30` |  | Iterations for the perf bench suite. |
 | `BENCH_SCALE_SAMPLES` | `150` |  | Latency samples per measurement in the scale bench suite. |
 | `BENCH_CORPUS_DIR` |  |  | Directory holding the real-page corpus (manifest.json + raw/). Default bench/corpus. |
+| `BENCH_CAPTURE_PROXY` |  | yes | Outbound HTTP(S) proxy for a second-vantage corpus capture (bench:capture --vantage <name>). Never used for the primary capture. |
+| `BENCH_SECOND_LABELS` |  |  | Second labeller's label file for inter-labeller agreement (Cohen's kappa). Default <corpus>/labels-second.json. |

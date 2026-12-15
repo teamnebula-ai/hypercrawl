@@ -37,8 +37,16 @@ envelope shape defined here extends that shape.
 | `UNREACHABLE`  | crawl               | true        | DNS failed, TCP refused, or the host has no route. Transient in some networks, terminal in others. |
 | `NO_PROVIDERS` | search only         | false       | Every configured provider was blocked, unreachable, or unavailable inside the budget. `attempts` names the ones walked. |
 | `EMPTY`        | crawl               | false       | The upstream answered 200 but the body had no usable content (empty page, no text, no evidence). Retrying will get the same nothing. |
+| `APP_SHELL`    | crawl               | false       | The page is an application shell: little or no content until its JavaScript produces it, and it still had none after rendering. Not a bot block; a different IP will not help. |
+| `AUTH_WALL`    | crawl               | false       | The page is a sign-in wall (a login form or "sign in to view" gate) where the requested content needs an account. Not a bot block; use a saved session for the site. |
 | `UNKNOWN`      | crawl               | false       | The fetch failed without a signal that identifies a known category. Inspect `error` before choosing a recovery path. |
 | `PROFILE_UNAVAILABLE` | instagram discover | true   | The Instagram profile read finished but returned no profile, usually a login wall or a profile that did not load. Sent as HTTP 502. |
+
+### Page class
+
+Crawl results and body-problem envelopes also carry `pageClass`: `content`, `bot-block`, `app-shell`,
+`auth-wall`, `soft-404` or `empty`. It is additive. `CHALLENGE` and `BLOCKED_403` always report `bot-block`;
+`EMPTY` keeps its code and reports `app-shell`, `soft-404` or `empty`, whichever the body was.
 
 ## When each fires
 
@@ -50,6 +58,18 @@ The signal is the page body, not the HTTP status; an interstitial often has 200.
 `TIMEOUT` fires when the fetch or the search budget expires. `retryable: true`
 because a second attempt on a healthier route often succeeds; the caller
 decides whether to burn another attempt.
+
+`TIMEOUT` also fires when a page has not answered inside the page budget. A crawl with no caller timeout
+runs on `HYPERCRAWL_PAGE_BUDGET_MS` (default 30 s; 0 turns the page clock off); a caller `budgetMs`
+still wins.
+
+Fail-fast rules (no new codes): a block page that no JS challenge can clear (a captcha gate or an
+access-denied page) and that has stopped changing ends after `HYPERCRAWL_STATIC_BLOCK_WAIT_MS` (default
+3 s) with `CHALLENGE` or `BLOCKED_403`; a self-solving challenge (Cloudflare, AWS WAF) waits at most
+`HYPERCRAWL_CHALLENGE_WAIT_MS` (default 8 s). A body that is a bot-block page is not rendered a second
+time as an "empty shell". A host that does not resolve, or refuses connections, ends the escalation
+ladder at the first attempt with `UNREACHABLE`. The DOM agent rung fails at once, before a browser
+opens, when no model credentials are configured.
 
 `BLOCKED_403` is a firm refusal. Retrying from the same IP will not help; the
 caller should treat this as terminal for the URL unless it can supply a

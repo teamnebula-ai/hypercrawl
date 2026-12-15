@@ -20,6 +20,7 @@ import { detectCaptcha } from "./captcha.js";
 import { load } from "cheerio";
 import { shouldBypassProxy } from "./proxy.js";
 import { isDocumentHtml } from "./documents/html.js";
+import { classifyPage, type PageClass } from "./page-class.js";
 
 /*
  * Block detection.
@@ -134,7 +135,16 @@ const VENDOR_SCRIPT_SIGNALS: Signal[] = [
   re("perimeterx:captcha-script", /captcha\.px-cdn\.net|captcha\.px-cloud\.net/i),
   re("imperva:resource", /\/_incapsula_resource\b/i),
   re("datadome:captcha-delivery", /captcha-delivery\.com/i),
+  // Fastly Bot Management "Client Challenge": assets and scripts under /_fs-ch-<token>/.
+  re("fastly:client-challenge", /\/_fs-ch-[A-Za-z0-9_-]+\//),
 ];
+
+/**
+ * Captcha widget SDKs. On a thin, flat page with no form of its own a widget is the
+ * whole page: a captcha gate in front of the content (branded or not).
+ */
+const CAPTCHA_WIDGET_SCRIPT =
+  /<script\b[^>]*\bsrc=["'][^"']*(?:google\.com\/recaptcha\/|recaptcha\.net\/recaptcha\/|hcaptcha\.com\/|challenges\.cloudflare\.com\/turnstile\/)/i;
 
 /** Phrases a challenge page shows in its title or h1 (never in prose of a rich page). */
 const HEADING_PHRASES = [
@@ -148,6 +158,7 @@ const HEADING_PHRASES = [
   "bot verification",
   "human verification",
   "403 forbidden",
+  "client challenge",
 ];
 
 /** Challenge phrases: block from title, h1 or visible text unless content is rich. */
@@ -173,6 +184,14 @@ const STRONG_PHRASES = [
   "ddos protection by",
 ];
 
+/** Challenge prompts worded in many ways: "please confirm that you are a real user". */
+const STRONG_PATTERNS: Array<{ id: string; pattern: RegExp }> = [
+  {
+    id: "verify-real-user",
+    pattern: /\b(?:verify|confirm|prove)(?: that)? you(?:'re|\u2019re| are) (?:a )?(?:real|human) (?:user|person|visitor|being)\b/,
+  },
+];
+
 /** Weak phrases: only on thin pages, or in a short title/h1 of a non-rich page. */
 const WEAK_PHRASES: Array<{ id: string; pattern: RegExp }> = [
   // `captcha` as a word, not the "reCAPTCHA"/"hCaptcha" brand in a badge or footer.
@@ -196,6 +215,7 @@ const CANDIDATE_TOKENS = [
   "checking", "permission", "incapsula", "rejected", "interruption", "verif", "security",
   "attention", "forbidden", "too many", "traffic", "one more step", "ddos", "sucuri", "hold",
   "refresh", "limited", "restricted", "gokuprops", "awswaf", "px-cdn", "px-cloud",
+  "real user", "real person", "challenge", "turnstile", "_fs-ch-", "incident", "reference",
 ];
 
 /** A refusal addressed to the visitor (matched on unquoted visible text). */
@@ -228,6 +248,8 @@ interface PageText {
   /** An unquoted support reference ("Reference ID: ...", "Ray ID: ...") is shown. */
   supportReference: boolean;
   hasPasswordField: boolean;
+  /** A user-facing form control (not hidden inputs): the page asks for input itself. */
+  hasFormFields: boolean;
   metaRefresh: boolean;
   /** Kinds of origin-page evidence present (landmarks, navigation, publisher metadata). */
   originScore: number;
@@ -249,6 +271,7 @@ function readPageText(html: string): PageText {
     .some((m) => ($(m).attr("http-equiv") ?? "").toLowerCase() === "refresh" &&
       /^\s*\d{1,2}(?:\.\d+)?\s*(?:[;,]|$)/.test($(m).attr("content") ?? ""));
   const hasPasswordField = $("input[type='password'], input[type='PASSWORD']").length > 0;
+  const hasFormFields = $("input:not([type='hidden' i]):not([type='submit' i]):not([type='button' i]), textarea, select").length > 0;
 
   // Origin structure. Vendor interstitials are flat documents without site chrome or
   // publisher metadata; each kind of evidence below counts once.
@@ -273,7 +296,7 @@ function readPageText(html: string): PageText {
   const visible = maskQuoted(norm($("body").text()));
   return {
     title: maskQuoted(title), headings, visible, visibleLen: visibleAll.length, supportReference,
-    hasPasswordField, metaRefresh, originScore,
+    hasPasswordField, hasFormFields, metaRefresh, originScore,
   };
 }
 
@@ -294,6 +317,8 @@ export function assessBlock(html: string, status?: number): BlockAssessment {
   for (const s of STRUCTURAL_SIGNALS) if (s.test(markup)) reasons.push(`structural:${s.id}`);
 
   const lower = html.toLowerCase();
+  // A challenge banner as the title/h1, whatever else the page carries.
+  let challengeHeading = false;
   if (CANDIDATE_TOKENS.some((t) => lower.includes(t))) {
     const page = readPageText(html);
     const visibleLen = page.visibleLen;
@@ -303,8 +328,17 @@ export function assessBlock(html: string, status?: number): BlockAssessment {
     const shortHeadings = [page.title, ...page.headings].filter(
       (h) => h.length > 0 && h.length <= SHORT_HEADING_CHARS,
     );
+    challengeHeading = shortHeadings.some((h) =>
+      HEADING_PHRASES.some((p) => h.includes(p)) || STRONG_PHRASES.some((p) => h.includes(p)) ||
+      STRONG_PATTERNS.some((p) => p.pattern.test(h)),
+    );
 
-    if (/reference\s*#\s*\d+\.[0-9a-f]+\.\d+\.[0-9a-f]+/i.test(page.visible)) {
+    // Akamai reference ids ("18.ccd50b17.1700000000.1a2b3c4"), shown as "Reference #",
+    // "Reference ID" or "Incident Number" depending on the customer's block template.
+    if (
+      /reference\s*#\s*\d+\.[0-9a-f]+\.\d+\.[0-9a-f]+/i.test(page.visible) ||
+      /\b(?:reference|incident)(?:\s*(?:#|number|no\.?|id))?\s*[:#]?\s*\d{1,3}\.[0-9a-f]{4,}\.\d{6,}\.[0-9a-f]{4,}\b/i.test(page.visible)
+    ) {
       reasons.push("structural:akamai:reference");
     }
 
@@ -322,6 +356,9 @@ export function assessBlock(html: string, status?: number): BlockAssessment {
       for (const p of STRONG_PHRASES) {
         if (page.visible.includes(p) || shortHeadings.some((h) => h.includes(p))) reasons.push(`text:${p}`);
       }
+      for (const p of STRONG_PATTERNS) {
+        if (p.pattern.test(page.visible) || shortHeadings.some((h) => p.pattern.test(h))) reasons.push(`text:${p.id}`);
+      }
       // Weak phrases are ordinary words; alone they decide only on a thin page with no
       // origin evidence at all (a bare "Access denied" / "Captcha" stub). A login form
       // legitimately mentions captchas and access; only stronger signals block it.
@@ -337,11 +374,14 @@ export function assessBlock(html: string, status?: number): BlockAssessment {
     if (thin && !origin) {
       for (const s of VENDOR_SCRIPT_SIGNALS) if (s.test(markup)) reasons.push(`vendor:${s.id}`);
       if (page.metaRefresh) reasons.push("interstitial:meta-refresh");
+      if (!page.hasFormFields && page.originScore === 0 && CAPTCHA_WIDGET_SCRIPT.test(markup)) {
+        reasons.push("vendor:captcha-gate");
+      }
     }
   }
 
   if (reasons.length === 0) {
-    const shell = contentlessShell(html, lower);
+    const shell = contentlessShell(html, lower, !challengeHeading);
     if (shell) reasons.push(`shell:${shell}`);
   }
   return { blocked: reasons.length > 0, reasons };
@@ -351,7 +391,7 @@ export function assessBlock(html: string, status?: number): BlockAssessment {
  * Contentless shells: empty-title SPA chrome and tiny stubs with no heading, article,
  * hydration payload or readable paragraph. Returns the rule that fired, or null.
  */
-function contentlessShell(html: string, lower: string): string | null {
+function contentlessShell(html: string, lower: string, trustPublisherMeta = false): string | null {
   // Empty-title SPA/chrome shells (Kennametal-class): tens of KB of markup with
   // `<title></title>` and almost no readable copy. Treating them as success
   // short-circuits residential + unblocker, then soft-404 EMPTY downstream (#230).
@@ -383,13 +423,20 @@ function contentlessShell(html: string, lower: string): string | null {
       // A sign-in or input form (password, email, free text) is the page itself, not a
       // stub in front of it: embeds and widgets are legitimately text-light.
       if (!legacyMode() && $("input[type='password' i], input[type='email' i], textarea").length > 0) return null;
+      // Publisher metadata (Open Graph / Twitter card / canonical / description) is the
+      // origin describing its own page: an SPA shell awaiting client rendering, not a
+      // vendor stub. Challenge pages with such metadata are caught by the markers above.
+      if (trustPublisherMeta && !legacyMode() && $("meta[property^='og:' i], meta[name^='twitter:' i], meta[name='description' i], link[rel='canonical' i]").length > 0) return null;
       $("script, style, template, noscript, [hidden], [aria-hidden='true']").remove();
       const readable = $("body").text().replace(/\s+/g, " ").trim();
       // Small informational pages need not have a heading. A substantial visible
-      // paragraph is content; empty markup and short "please wait" stubs are not.
-      const readableParagraph = $("body p").toArray().some((p) =>
-        $(p).text().replace(/\s+/g, " ").trim().length >= 80,
-      );
+      // sentence block (a <p>, or a <div>/<span> holding its own text) is content;
+      // empty markup and short "please wait" stubs are not.
+      const ownText = (el: Parameters<typeof $>[0]): string =>
+        $(el).contents().toArray().filter((n) => n.type === "text").map((n) => $(n).text()).join(" ").replace(/\s+/g, " ").trim();
+      const readableParagraph =
+        $("body p").toArray().some((p) => $(p).text().replace(/\s+/g, " ").trim().length >= 80) ||
+        (!legacyMode() && $("body *").toArray().some((el) => ownText(el).length >= 80));
       if (!readableParagraph && readable.length < 150) return "thin-stub";
     }
   }
@@ -454,6 +501,8 @@ function asPage(v: FetchedHtml): { html: string; status?: number } {
 }
 
 export interface EscalateDeps {
+  /** Also classify the returned page (see {@link classifyPage}) into `EscalateResult.pageClass`. */
+  reportPageClass?: boolean;
   /**
    * Fetch rendered HTML, optionally through the given proxy URL. `timeoutMs` is the
    * time left before the ladder's deadline (absent when no deadline is set); an
@@ -529,6 +578,44 @@ export interface EscalateDeps {
 
 /** Default whole-ladder budget for one page: under the 60s ceiling #230 AC5 sets. */
 export const DEFAULT_CRAWL_BUDGET_MS = 55_000;
+
+/** Page clock when the caller sets no timeout: a page that has not answered by then is not going to. */
+export const DEFAULT_PAGE_BUDGET_MS = 30_000;
+
+/**
+ * Overall per-page budget (crawl, render and escalate together) used when the caller passes
+ * none: HYPERCRAWL_PAGE_BUDGET_MS, default 30s. `null` (setting 0) means no page clock.
+ */
+export function pageBudgetMs(env: NodeJS.ProcessEnv = process.env): number | null {
+  const raw = env.HYPERCRAWL_PAGE_BUDGET_MS;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_PAGE_BUDGET_MS;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_PAGE_BUDGET_MS;
+  return n === 0 ? null : Math.floor(n);
+}
+
+/**
+ * The deadline (epoch ms) for one page: the caller's budget when given, else the default page
+ * budget; `null` when neither applies (HYPERCRAWL_PAGE_BUDGET_MS=0 and no caller budget).
+ */
+export function pageDeadlineAt(
+  callerBudgetMs: number | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  now: () => number = Date.now,
+): number | null {
+  const budget = callerBudgetMs ?? pageBudgetMs(env);
+  return budget === null ? null : now() + budget;
+}
+
+/**
+ * The host does not exist or refuses connections: DNS failed or the TCP connect was refused.
+ * Another exit or a managed unblocker reaches the same nothing, so the ladder stops here.
+ * Timeouts, resets and proxy errors are not dead hosts.
+ */
+export function isDeadHostError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return /ERR_NAME_NOT_RESOLVED|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ERR_CONNECTION_REFUSED/i.test(message);
+}
 
 /**
  * Shortest wait for a URL scrape. A client timeout under this fails pages that
@@ -606,6 +693,11 @@ export interface EscalateResult {
   skipped?: EscalateVia[];
   /** HTTP status of the document in `html`, when the producing rung reported one. */
   status?: number;
+  /**
+   * What kind of page `html` is (see {@link classifyPage}). `blocked` stays the bot-block verdict:
+   * an `app-shell` or `auth-wall` result is reported here, not as a block.
+   */
+  pageClass?: PageClass;
 }
 
 /**
@@ -623,14 +715,22 @@ export interface EscalateResult {
  * are exhausted the best (still-blocked) attempt is returned with blocked:true.
  */
 export async function fetchWithEscalation(url: string, deps: EscalateDeps): Promise<EscalateResult> {
+  const r = await escalateLadder(url, deps);
+  if (!deps.reportPageClass || r.via === "specialist") return r;
+  return { ...r, pageClass: classifyPage(r.html, r.status, { rendered: true, url }).class };
+}
+
+async function escalateLadder(url: string, deps: EscalateDeps): Promise<EscalateResult> {
   const now = deps.now ?? Date.now;
   const minRungMs = deps.minRungMs ?? 5_000;
   const startedAt = now();
   const tried: EscalateVia[] = [];
   const skipped: EscalateVia[] = [];
+  /** Time spent waiting for the host throttle: politeness, not the page's own time, so it extends the deadline. */
+  let paused = 0;
   /** Time left before the ladder deadline, or undefined when there is none. */
   const remaining = (): number | undefined =>
-    deps.deadlineAt === undefined ? undefined : Math.max(0, deps.deadlineAt - now());
+    deps.deadlineAt === undefined ? undefined : Math.max(0, deps.deadlineAt + paused - now());
   /** Whether a rung may start; records it as skipped when the deadline is too close. */
   const canRun = (name: EscalateVia): boolean => {
     const left = remaining();
@@ -643,12 +743,16 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
    * losing work (each rung is also handed the time left and caps itself with it);
    * it guarantees the CALLER gets an answer by the deadline either way.
    */
-  const timed = <T>(name: EscalateVia, run: (timeoutMs?: number) => Promise<T>): Promise<T> => {
+  const timed = async <T>(name: EscalateVia, run: (timeoutMs?: number) => Promise<T>): Promise<T> => {
     tried.push(name);
-    const work = (async () => {
-      if (deps.throttle) await deps.throttle.wait(url);
-      return run(remaining());
-    })();
+    // The throttle wait (a robots Crawl-delay can be 30s) is not the page being slow, so it is not
+    // charged to the page budget: the deadline moves out by what was waited.
+    if (deps.throttle) {
+      const waitStart = now();
+      await deps.throttle.wait(url);
+      paused += now() - waitStart;
+    }
+    const work = run(remaining());
     const left = remaining();
     if (left === undefined) return work;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -699,9 +803,17 @@ export async function fetchWithEscalation(url: string, deps: EscalateDeps): Prom
     } catch (err) {
       lastError = err;
       deps.onRungError?.("direct", err);
+      // No such host, or it refuses connections: no other exit or tier can change that.
+      if (isDeadHostError(err)) throw err;
     }
   }
   if (direct !== undefined && !looksBlocked(direct, directStatus)) {
+    return { html: direct, escalated: false, blocked: false, via: "direct", ...withStatus(directStatus) };
+  }
+  // A sign-in wall is not a bot block: a residential IP, a solver or an unblocker cannot
+  // log in for the caller, so none of them is tried. (Only reachable when a contentless-page
+  // heuristic fired on the gate: classifyPage reports bot-block for every real block signal.)
+  if (direct !== undefined && classifyPage(direct, directStatus, { rendered: true, url }).class === "auth-wall") {
     return { html: direct, escalated: false, blocked: false, via: "direct", ...withStatus(directStatus) };
   }
 

@@ -65,6 +65,12 @@ function isJsonContentType(contentType: string): boolean {
  * in a pending list and have stop() await them all before detaching — that makes
  * `captured` deterministic for callers (and tests) the moment stop() resolves.
  */
+/**
+ * Longest stop() waits for response bodies still being read. A streaming or long-poll response
+ * advertises JSON and never finishes, so an unbounded wait hangs a page that has long rendered.
+ */
+export const RECORDER_STOP_MS = 2_000;
+
 export function recordApiTraffic(page: ResponseEmitter): NetworkRecorder {
   const captured: CapturedResponse[] = [];
   const pending: Promise<void>[] = [];
@@ -110,7 +116,9 @@ export function recordApiTraffic(page: ResponseEmitter): NetworkRecorder {
     captured,
     async stop(): Promise<void> {
       page.off?.("response", handler);
-      await Promise.all(pending);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cutoff = new Promise<void>((resolve) => { timer = setTimeout(resolve, RECORDER_STOP_MS); });
+      await Promise.race([Promise.all(pending), cutoff]).finally(() => clearTimeout(timer));
     },
   };
 }

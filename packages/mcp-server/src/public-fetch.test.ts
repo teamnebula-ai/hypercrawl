@@ -3,11 +3,13 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { fetchPublicText, isPublicAddress } from "./public-fetch.js";
 import { extractLinks, htmlToMarkdown } from "@hypercrawl/core";
+import { documentFixtures } from "../../core/src/documents/__fixtures__/generate.js";
 
-const transport = vi.hoisted(() => ({ pages: [] as Array<{ status?: number; body: string; location?: string; type?: string; hang?: boolean }>, urls: [] as string[], address: "8.8.8.8" }));
+const transport = vi.hoisted(() => ({ pages: [] as Array<{ status?: number; body: string | Buffer; location?: string; type?: string; hang?: boolean }>, urls: [] as string[], accepts: [] as string[], address: "8.8.8.8" }));
 vi.mock("node:dns/promises", () => ({ lookup: async () => [{ address: transport.address, family: 4 }] }));
 vi.mock("node:https", () => ({ get: (url: URL, options: Record<string, any>, callback: (response: any) => void) => {
   transport.urls.push(url.href);
+  transport.accepts.push(String(options.headers.Accept ?? ""));
   expect(options.headers.Authorization).toBeUndefined();
   expect(options.headers.Cookie).toBeUndefined();
   expect(options.autoSelectFamily).toBe(false);
@@ -29,7 +31,7 @@ vi.mock("node:https", () => ({ get: (url: URL, options: Record<string, any>, cal
   }));
   return req;
 } }));
-afterEach(() => { transport.pages = []; transport.urls = []; transport.address = "8.8.8.8"; });
+afterEach(() => { transport.pages = []; transport.urls = []; transport.accepts = []; transport.address = "8.8.8.8"; });
 
 describe("anonymous public HTTP", () => {
   it.each(["8.8.8.8", "1.1.1.1", "2001:4860:4860::8888"])("allows public address %s", (address) => {
@@ -87,5 +89,29 @@ describe("anonymous public HTTP", () => {
     transport.pages = Array.from({ length: 5 }, () => ({ status: 302, location: "/", body: "" }));
     await expect(fetchPublicText("https://company.test/")).rejects.toThrow("redirect limit");
     expect(transport.urls).toHaveLength(5);
+  });
+
+  describe("documents (Phase 4 R7)", () => {
+    const fixture = (n: string) => documentFixtures().find((f) => f.name === n)!.bytes;
+    it("returns a PDF as a document whose markdown carries its text and tables", async () => {
+      transport.pages = [{ body: fixture("report.pdf"), type: "application/pdf" }];
+      const out = await fetchPublicText("https://company.test/files/annual-report.pdf");
+      expect(htmlToMarkdown(out)).toContain("| Northern Terraces | 14 | 312.5 |");
+      expect(transport.accepts[0]).toMatch(/application\/pdf/);
+    });
+    it("sniffs an Office document served as octet-stream", async () => {
+      transport.pages = [{ body: fixture("memo.docx"), type: "application/octet-stream" }];
+      expect(htmlToMarkdown(await fetchPublicText("https://company.test/download?id=3"))).toContain("LIB-4410");
+    });
+    it("reads a legacy .doc", async () => {
+      transport.pages = [{ body: fixture("library-hours.doc"), type: "application/msword" }];
+      expect(htmlToMarkdown(await fetchPublicText("https://company.test/hours.doc"))).toContain("code LIB-204");
+    });
+    it("still refuses other binary types, and a document type whose bytes are not a document", async () => {
+      transport.pages = [{ body: Buffer.from([137, 80, 78, 71]), type: "image/png" }];
+      await expect(fetchPublicText("https://company.test/logo.png")).rejects.toThrow("readable");
+      transport.pages = [{ body: "<html>error</html>", type: "application/pdf" }];
+      await expect(fetchPublicText("https://company.test/missing.pdf")).rejects.toThrow(/readable|document/);
+    });
   });
 });

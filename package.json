@@ -20,6 +20,8 @@
     "bench": "tsx bench/run.ts",
     "bench:capture": "tsx bench/capture.ts",
     "bench:report": "tsx bench/report/generate.ts",
+    "bench:agreement": "tsx bench/live/agreement.ts",
+    "bench:llm-extract": "tsx bench/live/llm-extract.ts",
     "gen:env": "tsx scripts/gen-env-example.ts"
   },
   "dependencies": {
@@ -27,7 +29,9 @@
     "firebase-admin": "^13.0.0"
   },
   "devDependencies": {
+    "@mozilla/readability": "^0.6.0",
     "@types/node": "^22.10.0",
+    "linkedom": "^0.18.15",
     "tsx": "^4.19.0",
     "turbo": "^2.11.13",
     "typescript": "^5.7.0",
@@ -35,6 +39,7 @@
   },
   "overrides": {
     "uuid": "^11.1.1",
+    "ws": "^8.23.1",
     "esbuild": "^0.28.1",
     "@hono/node-server": "^2.1.6",
     "@esbuild-kit/esm-loader": "npm:tsx@^4.19.0",

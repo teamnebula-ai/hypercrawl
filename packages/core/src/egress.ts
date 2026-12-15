@@ -618,9 +618,10 @@ export interface EgressRouteGuardOptions extends EgressOptions {
   /**
    * CDP mechanism: "browser" intercepts at the browser target (every tab, popup,
    * out-of-process iframe, worker and service worker of a browser we launched);
-   * "page" intercepts only the given page (or each page of the given context). The
-   * default picks "browser" for browsers this process launched and "page" otherwise
-   * (CDP attach, persistent profiles). Never use "browser" on a person's own browser.
+   * "page" intercepts only the given page (and what it spawns, where child sessions
+   * are reachable), or each page of the given context. The default picks "browser" for
+   * browsers this process launched (persistent profiles included) and "page" otherwise
+   * (CDP attach). Never use "browser" on a person's own browser.
    */
   scope?: "browser" | "page";
   /**
@@ -628,6 +629,16 @@ export interface EgressRouteGuardOptions extends EgressOptions {
    * stealth layer's Sec-CH-UA normalization). Return null to leave them unchanged.
    */
   requestHeaders?: (headers: Record<string, string>, url: string) => Record<string, string> | null;
+  /**
+   * CDP mechanism, Playwright targets without a browser-target session (a page or
+   * context of an attached browser): the browser's DevTools URL. Playwright does not
+   * expose child CDP sessions, so with this the guard opens its own DevTools
+   * connection to auto-attach (paused) to the popups, out-of-process iframes and
+   * workers of the guarded page or context and guard each before its first request.
+   * Defaults to the endpoint given to {@link markExternalBrowser}. Puppeteer needs
+   * none (its sessions expose children).
+   */
+  cdpEndpoint?: string;
 }
 
 /**
@@ -638,8 +649,10 @@ export interface EgressRouteGuardOptions extends EgressOptions {
  *   redirect hop as its own `Fetch.requestPaused` — before it is sent; the guard
  *   answers `Fetch.continueRequest` or `Fetch.failRequest(BlockedByClient)`. Requests
  *   leave from Chrome's own network stack (its TLS/HTTP2 fingerprint).
- * - "cdp-page": the same on one page's own CDP session (plus its out-of-process
- *   frames, best effort). Used for browsers we do not own.
+ * - "cdp-page": the same on one page's own CDP session, for browsers we do not own.
+ *   Where child sessions are reachable, the page's popups, out-of-process frames and
+ *   workers are auto-attached paused and guarded before they run (see
+ *   TargetTreeGuard); otherwise its out-of-process frames are adopted best effort.
  * - "route": the Phase 2 fallback for targets without CDP — Playwright `route` (with
  *   navigation fetch-through from Node) or Puppeteer request interception.
  */
@@ -676,13 +689,20 @@ export function egressGuardMechanism(target: unknown): EgressGuardMechanism | nu
 }
 
 const externalBrowsers = new WeakSet<object>();
+const devtoolsEndpoints = new WeakMap<object, string>();
 
 /**
  * Mark a browser this process did not launch (CDP attach to a person's browser). The
  * guard never intercepts at such a browser's target, only on the pages we open.
+ * `cdpEndpoint` is the DevTools URL it was attached through (`http://host:port` or the
+ * browser `ws://` URL): with it, a page-scope guard on a Playwright page also covers
+ * the popups, out-of-process iframes and workers of that page from their first request
+ * (see {@link EgressRouteGuardOptions.cdpEndpoint}).
  */
-export function markExternalBrowser(browser: unknown): void {
-  if (browser && typeof browser === "object") externalBrowsers.add(browser);
+export function markExternalBrowser(browser: unknown, cdpEndpoint?: string): void {
+  if (!browser || typeof browser !== "object") return;
+  externalBrowsers.add(browser);
+  if (cdpEndpoint) devtoolsEndpoints.set(browser, cdpEndpoint);
 }
 
 /** Map a Node/Playwright network error onto the closest Chromium abort code. */
@@ -891,7 +911,8 @@ async function installRouteGuard(target: object, options: EgressRouteGuardOption
 /**
  * Playwright WebSockets: CDP `Fetch` does not pause WebSocket handshakes, so both
  * mechanisms check them with `routeWebSocket` (a page-side shim, independent of
- * `route` and of Fetch interception) before the browser opens the socket.
+ * `route` and of Fetch interception) before the browser opens the socket. Puppeteer
+ * pages get the equivalent facade over CDP (see installWebSocketShim).
  */
 async function installWebSocketGuard(
   t: Partial<PlaywrightRoutable>,
@@ -1014,6 +1035,481 @@ class CdpFetchGuard {
   }
 }
 
+// ---------------------------------------------------------------------------
+// WebSocket handshakes (Puppeteer, child targets)
+
+/**
+ * The in-page half of the WebSocket guard. CDP `Fetch` never pauses a WebSocket
+ * handshake (and `Network.webSocketWillSendHandshakeRequest` arrives after Chrome has
+ * already dialled), so the only place to stop a socket before it connects is the
+ * constructor. This replaces `WebSocket` in the page with a facade that asks Node (a
+ * CDP binding) whether the URL may be dialled and only then opens the real socket; a
+ * refused socket fails like an unreachable one (`error`, then `close` with 1006).
+ * Playwright's `routeWebSocket` works the same way.
+ *
+ * The verdict comes back through a hook that only accepts calls carrying a per-install
+ * token the page cannot read, so page script cannot approve its own socket; a missing
+ * or replaced binding means no verdict and the socket never opens (fails closed).
+ *
+ * Defence in depth, not a network-level control: a page that captured the native
+ * constructor before this script ran (none can in a top-level document, since it runs
+ * first) is not covered.
+ */
+function webSocketShimSource(binding: string, hook: string, token: string): string {
+  return `(() => {
+  const g = globalThis;
+  const Native = g.WebSocket;
+  if (typeof Native !== "function" || g[${JSON.stringify(hook)}]) return;
+  const BINDING = ${JSON.stringify(binding)};
+  const TOKEN = ${JSON.stringify(token)};
+  let send = null;
+  const pending = new Map();
+  let seq = 0;
+  Object.defineProperty(g, ${JSON.stringify(hook)}, {
+    value: (id, ok, token) => {
+      if (token !== TOKEN) return;
+      const done = pending.get(id);
+      pending.delete(id);
+      if (done) done(ok === true);
+    },
+  });
+  const ask = (id, url) => {
+    if (!send) {
+      const b = g[BINDING];
+      if (typeof b !== "function") return false;
+      send = b;
+      try { delete g[BINDING]; } catch {}
+    }
+    try { send(JSON.stringify({ id, url })); return true; } catch { return false; }
+  };
+  const states = new WeakMap();
+  const later = (fn) => setTimeout(fn, 0);
+  const fail = (ws, s) => {
+    s.readyState = 3;
+    later(() => {
+      ws.dispatchEvent(new Event("error"));
+      ws.dispatchEvent(new CloseEvent("close", { code: 1006, reason: "", wasClean: false }));
+    });
+  };
+  const EVENTS = ["open", "message", "error", "close"];
+  class WebSocket extends EventTarget {
+    constructor(url, protocols) {
+      super();
+      if (arguments.length === 0) throw new TypeError("Failed to construct 'WebSocket': 1 argument required, but only 0 present.");
+      let u;
+      try { u = new URL(String(url), g.location && g.location.href); } catch {
+        throw new DOMException("Failed to construct 'WebSocket': The URL '" + url + "' is invalid.", "SyntaxError");
+      }
+      if (u.protocol === "http:") u.protocol = "ws:";
+      else if (u.protocol === "https:") u.protocol = "wss:";
+      if (u.protocol !== "ws:" && u.protocol !== "wss:") {
+        throw new DOMException("Failed to construct 'WebSocket': The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '" + u.protocol.slice(0, -1) + "' is not allowed.", "SyntaxError");
+      }
+      if (u.hash) throw new DOMException("Failed to construct 'WebSocket': The URL contains a fragment identifier ('" + u.hash + "'). Fragment identifiers are not allowed in WebSocket URLs.", "SyntaxError");
+      const s = { url: u.href, protocols, real: null, readyState: 0, binaryType: "blob", handlers: {} };
+      states.set(this, s);
+      for (const type of EVENTS) {
+        this.addEventListener(type, (e) => { const h = s.handlers[type]; if (typeof h === "function") h.call(this, e); });
+      }
+      const id = ++seq;
+      pending.set(id, (ok) => {
+        if (s.readyState !== 0) return;
+        if (!ok) { fail(this, s); return; }
+        let real;
+        try { real = protocols === undefined ? new Native(s.url) : new Native(s.url, protocols); } catch { fail(this, s); return; }
+        real.binaryType = s.binaryType;
+        s.real = real;
+        real.addEventListener("open", () => this.dispatchEvent(new Event("open")));
+        real.addEventListener("message", (e) => this.dispatchEvent(new MessageEvent("message", { data: e.data, origin: e.origin, lastEventId: e.lastEventId })));
+        real.addEventListener("error", () => this.dispatchEvent(new Event("error")));
+        real.addEventListener("close", (e) => this.dispatchEvent(new CloseEvent("close", { code: e.code, reason: e.reason, wasClean: e.wasClean })));
+      });
+      if (!ask(id, s.url)) { pending.delete(id); fail(this, s); }
+    }
+    get url() { return states.get(this).url; }
+    get readyState() { const s = states.get(this); return s.real ? s.real.readyState : s.readyState; }
+    get protocol() { const s = states.get(this); return s.real ? s.real.protocol : ""; }
+    get extensions() { const s = states.get(this); return s.real ? s.real.extensions : ""; }
+    get bufferedAmount() { const s = states.get(this); return s.real ? s.real.bufferedAmount : 0; }
+    get binaryType() { const s = states.get(this); return s.real ? s.real.binaryType : s.binaryType; }
+    set binaryType(v) { const s = states.get(this); if (v !== "blob" && v !== "arraybuffer") return; s.binaryType = v; if (s.real) s.real.binaryType = v; }
+    send(data) {
+      const s = states.get(this);
+      if (s.real) return s.real.send(data);
+      if (s.readyState === 0) throw new DOMException("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", "InvalidStateError");
+    }
+    close(code, reason) {
+      const s = states.get(this);
+      if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) {
+        throw new DOMException("Failed to execute 'close' on 'WebSocket': The close code must be either 1000, or between 3000 and 4999. " + code + " is neither.", "InvalidAccessError");
+      }
+      if (s.real) return code === undefined ? s.real.close() : s.real.close(code, reason);
+      if (s.readyState === 0) fail(this, s);
+    }
+  }
+  for (const type of EVENTS) {
+    Object.defineProperty(WebSocket.prototype, "on" + type, {
+      get() { return states.get(this).handlers[type] ?? null; },
+      set(v) { states.get(this).handlers[type] = typeof v === "function" ? v : null; },
+      configurable: true,
+      enumerable: true,
+    });
+  }
+  ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach((name, value) => {
+    Object.defineProperty(WebSocket, name, { value, enumerable: true });
+    Object.defineProperty(WebSocket.prototype, name, { value, enumerable: true });
+  });
+  Object.defineProperty(WebSocket.prototype, Symbol.toStringTag, { value: "WebSocket", configurable: true });
+  const nativeToString = Function.prototype.toString;
+  const fakeSource = nativeToString.call(Native);
+  const patched = new WeakSet([WebSocket]);
+  Function.prototype.toString = new Proxy(nativeToString, {
+    apply(target, self, args) { return patched.has(self) ? fakeSource : Reflect.apply(target, self, args); },
+  });
+  patched.add(Function.prototype.toString);
+  const desc = Object.getOwnPropertyDescriptor(g, "WebSocket") || { writable: true, configurable: true, enumerable: false };
+  Object.defineProperty(g, "WebSocket", { ...desc, value: WebSocket });
+})();`;
+}
+
+interface BindingCalled {
+  name: string;
+  payload: string;
+  executionContextId: number;
+}
+
+/**
+ * Install the WebSocket facade on one target over its CDP session: a binding the
+ * facade asks, the facade itself on every new document of the target (and the
+ * current one), and the Node side that answers with the policy's verdict. For a
+ * worker target the facade is evaluated directly (it is paused before it runs).
+ */
+async function installWebSocketShim(
+  session: CdpSessionLike,
+  check: (url: string) => Promise<string | null>,
+  options: EgressRouteGuardOptions,
+  kind: "document" | "worker" = "document",
+): Promise<void> {
+  const { randomBytes } = await import("node:crypto");
+  const binding = `__hc${randomBytes(6).toString("hex")}`;
+  const hook = `__hc${randomBytes(6).toString("hex")}`;
+  const token = randomBytes(16).toString("hex");
+  session.on("Runtime.bindingCalled", ((event: BindingCalled) => {
+    if (event.name !== binding) return;
+    let id = 0;
+    let url = "";
+    try {
+      const parsed = JSON.parse(event.payload) as { id: unknown; url: unknown };
+      id = Number(parsed.id);
+      url = String(parsed.url);
+    } catch {
+      return;
+    }
+    if (!Number.isInteger(id)) return;
+    void (async () => {
+      // A WebSocket handshake is an HTTP request to the same host: check it as one.
+      const reason = await check(url.replace(/^ws(s?):/i, "http$1:")).catch((error: unknown) => String(error));
+      if (reason) options.onBlocked?.(url, reason);
+      await session
+        .send("Runtime.evaluate", {
+          expression: `globalThis[${JSON.stringify(hook)}](${id}, ${reason ? "false" : "true"}, ${JSON.stringify(token)})`,
+          contextId: event.executionContextId,
+        })
+        .catch(() => {});
+    })();
+  }) as (p: never) => void);
+  const source = webSocketShimSource(binding, hook, token);
+  // Sent back to back without waiting (a session handles commands in order): on a
+  // target paused before its renderer exists, these are queued and applied before the
+  // first document runs, rather than raced against it after the resume. Bindings are
+  // only delivered while the Runtime domain is on for this session (the automation
+  // library already has it on for its own), and new-document scripts only run for
+  // sessions with the Page domain on.
+  const commands =
+    kind === "worker"
+      ? [
+          session.send("Runtime.enable"),
+          session.send("Runtime.addBinding", { name: binding }),
+          session.send("Runtime.evaluate", { expression: source }),
+        ]
+      : [
+          session.send("Runtime.enable"),
+          session.send("Runtime.addBinding", { name: binding }),
+          session.send("Page.enable"),
+          session.send("Page.addScriptToEvaluateOnNewDocument", { source, runImmediately: true }),
+        ];
+  await Promise.all(commands);
+}
+
+// ---------------------------------------------------------------------------
+// Child targets from their first request (CDP auto-attach)
+
+/** A flat-protocol CDP connection: a browser-target root session plus its child sessions. */
+interface FlatCdp {
+  root: CdpSessionLike;
+  child(sessionId: string): CdpSessionLike | null;
+  close(): Promise<void>;
+}
+
+interface PuppeteerSessionWithConnection extends CdpSessionLike {
+  connection?: () => { session?: (id: string) => CdpSessionLike | null } | undefined;
+  detach?: () => Promise<void>;
+}
+
+/** Puppeteer's CDPSession already speaks the flat protocol and exposes child sessions. */
+function puppeteerFlat(root: PuppeteerSessionWithConnection): FlatCdp | null {
+  const connection = root.connection?.();
+  if (!connection || typeof connection.session !== "function") return null;
+  return {
+    root,
+    child: (id) => connection.session!(id) ?? null,
+    close: async () => {
+      await root.detach?.().catch(() => {});
+    },
+  };
+}
+
+/**
+ * A minimal flat-protocol CDP client over Node's built-in WebSocket, for browsers whose
+ * automation library does not expose child sessions (Playwright over `connectOverCDP`).
+ * `endpoint` is the browser's DevTools URL: `ws://…/devtools/browser/…` or the
+ * `http://host:port` it is served from. This is the operator's own DevTools endpoint
+ * (the same one the browser was attached through), not a caller-supplied URL.
+ */
+async function openRawFlatCdp(endpoint: string): Promise<FlatCdp> {
+  let wsUrl = endpoint;
+  if (/^https?:/i.test(endpoint)) {
+    const base = new URL(endpoint);
+    const version = (await (await fetch(new URL("/json/version", base))).json()) as { webSocketDebuggerUrl?: string };
+    if (!version.webSocketDebuggerUrl) throw new Error("DevTools endpoint did not report a browser WebSocket URL");
+    const ws = new URL(version.webSocketDebuggerUrl);
+    ws.host = base.host;
+    wsUrl = ws.href;
+  }
+  const socket = new WebSocket(wsUrl);
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve(), { once: true });
+    socket.addEventListener("error", () => reject(new Error(`could not open DevTools connection to ${wsUrl}`)), { once: true });
+  });
+  let nextId = 0;
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  const listeners = new Map<string, Array<(params: never) => void>>();
+  const key = (sessionId: string | undefined, method: string): string => `${sessionId ?? ""}\n${method}`;
+  socket.addEventListener("message", (event) => {
+    let msg: { id?: number; method?: string; params?: unknown; sessionId?: string; result?: unknown; error?: { message: string } };
+    try {
+      msg = JSON.parse(String(event.data));
+    } catch {
+      return;
+    }
+    if (msg.id !== undefined) {
+      const p = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) p?.reject(new Error(msg.error.message));
+      else p?.resolve(msg.result);
+      return;
+    }
+    if (!msg.method) return;
+    for (const l of listeners.get(key(msg.sessionId, msg.method)) ?? []) l(msg.params as never);
+  });
+  socket.addEventListener("close", () => {
+    for (const p of pending.values()) p.reject(new Error("DevTools connection closed"));
+    pending.clear();
+  });
+  const session = (sessionId?: string): CdpSessionLike => ({
+    send: (method, params) =>
+      new Promise((resolve, reject) => {
+        if (socket.readyState !== socket.OPEN) {
+          reject(new Error("DevTools connection closed"));
+          return;
+        }
+        const id = ++nextId;
+        pending.set(id, { resolve, reject });
+        socket.send(JSON.stringify({ id, method, params: params ?? {}, ...(sessionId ? { sessionId } : {}) }));
+      }),
+    on: (event, listener) => {
+      const k = key(sessionId, event);
+      listeners.set(k, [...(listeners.get(k) ?? []), listener]);
+      return undefined;
+    },
+  });
+  return {
+    root: session(),
+    child: (id) => session(id),
+    close: async () => {
+      socket.close();
+    },
+  };
+}
+
+interface TargetInfo {
+  targetId: string;
+  type: string;
+  openerId?: string;
+  browserContextId?: string;
+}
+interface AttachedToTarget {
+  sessionId: string;
+  targetInfo: TargetInfo;
+  waitingForDebugger: boolean;
+}
+
+const AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true } as const;
+
+/**
+ * Guards a set of targets and everything they spawn, from each child's first request,
+ * without intercepting anything else in the browser:
+ *
+ * - on the browser target, auto-attach to new pages with `waitForDebuggerOnStart`.
+ *   A new page is paused before its first request; one that was opened by a guarded
+ *   target (`openerId`, set with and without `noopener`) or that belongs to a guarded
+ *   browser context gets the guard, every other page is resumed and detached at once;
+ * - on each guarded target, auto-attach (again paused) to its out-of-process iframes
+ *   and workers, which get the guard before they run;
+ * - the guard is `Fetch.enable` on the target's own session (a dedicated worker's
+ *   requests are paused by its page's session), plus, where `webSockets` says so, the
+ *   WebSocket facade.
+ *
+ * A child whose guard cannot be installed is never resumed (a page is closed).
+ */
+class TargetTreeGuard {
+  private readonly targets = new Set<string>();
+  private readonly waiters = new Map<string, () => void>();
+  private closed = false;
+
+  constructor(
+    private readonly flat: FlatCdp,
+    private readonly entry: FetchGuardEntry,
+    private readonly scope: { targetIds: string[]; contextIds: string[] },
+    private readonly webSockets: (info: TargetInfo, initial: boolean) => boolean,
+  ) {
+    for (const id of scope.targetIds) this.targets.add(id);
+  }
+
+  /** Start watching, and resolve once every target already in scope is guarded. */
+  async start(timeoutMs = 10_000): Promise<void> {
+    const { root } = this.flat;
+    root.on("Target.attachedToTarget", ((e: AttachedToTarget) => void this.onAttached(root, e, true)) as (p: never) => void);
+    const { targetInfos } = (await root.send("Target.getTargets")) as { targetInfos: TargetInfo[] };
+    const initial = targetInfos.filter((t) => t.type === "page" && this.inScope(t)).map((t) => t.targetId);
+    if (this.scope.targetIds.some((id) => !initial.includes(id))) throw new Error("guarded target not found");
+    const ready = Promise.all(initial.map((id) => new Promise<void>((resolve) => this.waiters.set(id, resolve))));
+    await root.send("Target.setAutoAttach", { ...AUTO_ATTACH, filter: [{ type: "page" }] });
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        ready,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("timed out guarding the initial targets")), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    await this.flat.root.send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
+    await this.flat.close();
+  }
+
+  private inScope(info: TargetInfo): boolean {
+    return (
+      this.targets.has(info.targetId) ||
+      (info.openerId !== undefined && this.targets.has(info.openerId)) ||
+      (info.browserContextId !== undefined && this.scope.contextIds.includes(info.browserContextId))
+    );
+  }
+
+  private async onAttached(parent: CdpSessionLike, event: AttachedToTarget, fromBrowser: boolean): Promise<void> {
+    const { sessionId, targetInfo, waitingForDebugger } = event;
+    const session = this.flat.child(sessionId);
+    if (fromBrowser && (!this.inScope(targetInfo) || this.closed || !session)) {
+      // Not ours (a person's other tab): let it go immediately.
+      if (waitingForDebugger) await session?.send("Runtime.runIfWaitingForDebugger").catch(() => {});
+      await parent.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+      return;
+    }
+    if (!session) return; // cannot talk to it: leave it paused
+    const initial = this.waiters.has(targetInfo.targetId);
+    this.targets.add(targetInfo.targetId);
+    const done = (): void => {
+      this.waiters.get(targetInfo.targetId)?.();
+      this.waiters.delete(targetInfo.targetId);
+    };
+    const refuse = async (): Promise<void> => {
+      // Could not guard it: never resume it; close a page outright.
+      if (targetInfo.type === "page") await this.flat.root.send("Target.closeTarget", { targetId: targetInfo.targetId }).catch(() => {});
+    };
+    let inPage: Promise<void>;
+    try {
+      ({ inPage } = await this.guardTarget(session, targetInfo, initial));
+    } catch {
+      await refuse();
+      done();
+      return;
+    }
+    // Commands that need the target's renderer (a popup without opener gets a fresh
+    // process that only starts once resumed) were queued before the resume, so they
+    // still apply before the document's own script runs; wait for them only now.
+    if (waitingForDebugger) await session.send("Runtime.runIfWaitingForDebugger").catch(() => {});
+    try {
+      await inPage;
+    } catch {
+      await refuse();
+    } finally {
+      done();
+    }
+  }
+
+  /**
+   * Install the guard on one target. Resolves once the browser-side part (Fetch,
+   * auto-attach) is on; the returned promise covers the renderer-side WebSocket facade.
+   */
+  private async guardTarget(session: CdpSessionLike, info: TargetInfo, initial: boolean): Promise<{ inPage: Promise<void> }> {
+    const isWorker = /worker/.test(info.type);
+    session.on("Target.attachedToTarget", ((e: AttachedToTarget) => void this.onAttached(session, e, false)) as (p: never) => void);
+    const shim = this.webSockets(info, initial)
+      ? installWebSocketShim(session, this.entry.check, this.entry.options, isWorker ? "worker" : "document").catch((error: unknown) => {
+          if (!isWorker) throw error;
+        })
+      : Promise.resolve();
+    shim.catch(() => {}); // observed below; avoid an unhandled rejection meanwhile
+    if (!isWorker) await new CdpFetchGuard(session).add(this.entry);
+    await session.send("Target.setAutoAttach", AUTO_ATTACH).catch(() => {});
+    return { inPage: shim };
+  }
+}
+
+/** The target id of a page, read over a throwaway session to it. */
+async function targetInfoOver(open: () => Promise<CdpSessionLike & { detach?: () => Promise<void> }>): Promise<TargetInfo> {
+  const session = await open();
+  try {
+    return ((await session.send("Target.getTargetInfo")) as { targetInfo: TargetInfo }).targetInfo;
+  } finally {
+    await session.detach?.().catch(() => {});
+  }
+}
+
+async function startTreeGuard(
+  flat: FlatCdp,
+  entry: FetchGuardEntry,
+  scope: { targetIds: string[]; contextIds: string[] },
+  webSockets: (info: TargetInfo, initial: boolean) => boolean,
+  owner: Closable,
+): Promise<void> {
+  const tree = new TargetTreeGuard(flat, entry, scope, webSockets);
+  try {
+    await tree.start();
+  } catch (error) {
+    await tree.close();
+    throw error;
+  }
+  owner.on?.("close", () => void tree.close());
+}
+
 type Closable = { on?: (event: "close", listener: () => void) => unknown };
 interface PlaywrightBrowserLike {
   newBrowserCDPSession?: () => Promise<CdpSessionLike>;
@@ -1073,6 +1569,8 @@ function browserSessionFor(t: object): { key: object; open: () => Promise<CdpSes
 async function guardBrowser(t: object, entry: FetchGuardEntry): Promise<boolean> {
   const source = browserSessionFor(t);
   if (!source) return false;
+  // Puppeteer has no routeWebSocket: put the WebSocket facade on this page first.
+  if (isPuppeteerPage(t) && !isPlaywrightContext(t)) await installWebSocketShim(await t.createCDPSession(), entry.check, entry.options);
   let pending = browserGuards.get(source.key);
   if (!pending) {
     pending = source.open().then((session) => new CdpFetchGuard(session));
@@ -1105,19 +1603,82 @@ async function guardPlaywrightPage(context: PlaywrightContextLike, page: Playwri
   }) as (arg: never) => void);
 }
 
+/** The DevTools endpoint for a Playwright page or context of an attached browser, if known. */
+function devtoolsEndpointFor(context: PlaywrightContextLike, options: EgressRouteGuardOptions): string | null {
+  if (options.cdpEndpoint) return options.cdpEndpoint;
+  const browser = context.browser?.();
+  return (browser && devtoolsEndpoints.get(browser)) ?? null;
+}
+
+/**
+ * Playwright page in page scope: with a DevTools endpoint, the target tree guard (the
+ * page plus every popup, OOPIF and worker it spawns, each paused until guarded);
+ * without one, the page's own session plus best-effort OOPIF adoption.
+ */
+async function guardPlaywrightPageScope(page: PlaywrightPageLike, entry: FetchGuardEntry): Promise<void> {
+  const context = page.context();
+  const endpoint = devtoolsEndpointFor(context, entry.options);
+  if (endpoint) {
+    const { targetId } = await targetInfoOver(() => context.newCDPSession(page));
+    const flat = await openRawFlatCdp(endpoint);
+    // The page itself keeps routeWebSocket; the facade goes on the targets it spawns.
+    await startTreeGuard(flat, entry, { targetIds: [targetId], contextIds: [] }, (info, initial) => !initial, page);
+    return;
+  }
+  await guardPlaywrightPage(context, page, entry);
+}
+
+/** A Playwright context without a browser-target session, over its DevTools endpoint. */
+async function guardPlaywrightContextScope(ctx: PlaywrightContextLike, entry: FetchGuardEntry): Promise<boolean> {
+  const endpoint = devtoolsEndpointFor(ctx, entry.options);
+  const first = ctx.pages?.()[0];
+  if (!endpoint || !first) return false;
+  const { browserContextId } = await targetInfoOver(() => ctx.newCDPSession(first));
+  if (!browserContextId) return false;
+  const flat = await openRawFlatCdp(endpoint);
+  // routeWebSocket on the context covers every page of it, popups included.
+  await startTreeGuard(flat, entry, { targetIds: [], contextIds: [browserContextId] }, () => false, ctx);
+  return true;
+}
+
+/** Puppeteer page of a browser we do not own: the target tree guard over its browser session. */
+async function guardPuppeteerPageScope(page: PuppeteerPageLike, entry: FetchGuardEntry): Promise<void> {
+  const target = page.browser?.()?.target?.();
+  if (target && typeof target.createCDPSession === "function") {
+    const root = (await target.createCDPSession()) as PuppeteerSessionWithConnection;
+    const flat = puppeteerFlat(root);
+    if (flat) {
+      try {
+        const { targetId } = await targetInfoOver(() => page.createCDPSession());
+        await startTreeGuard(flat, entry, { targetIds: [targetId], contextIds: [] }, () => true, page);
+        return;
+      } catch {
+        await flat.close();
+      }
+    } else {
+      await root.detach?.().catch(() => {});
+    }
+  }
+  // No browser session (or no child sessions): the page's own session and the facade.
+  const session = await page.createCDPSession();
+  await new CdpFetchGuard(session).add(entry);
+  await installWebSocketShim(session, entry.check, entry.options);
+}
+
 async function guardPages(t: object, entry: FetchGuardEntry): Promise<boolean> {
   if (isPlaywrightPage(t)) {
-    await guardPlaywrightPage(t.context(), t, entry);
+    await guardPlaywrightPageScope(t, entry);
     return true;
   }
   if (isPlaywrightContext(t)) {
     const ctx = t;
+    if (entry.options.scope !== "page" && (await guardPlaywrightContextScope(ctx, entry))) return true;
     ctx.on?.("page", ((page: PlaywrightPageLike) => void guardPlaywrightPage(ctx, page, entry).catch(() => {})) as (arg: never) => void);
     for (const page of ctx.pages?.() ?? []) await guardPlaywrightPage(ctx, page as PlaywrightPageLike, entry);
     return true;
   }
   if (isPuppeteerPage(t)) {
-    await guardPageSession(() => t.createCDPSession(), entry);
+    await guardPuppeteerPageScope(t, entry);
     return true;
   }
   return false;
@@ -1130,16 +1691,22 @@ async function guardPages(t: object, entry: FetchGuardEntry): Promise<boolean> {
  * is sent; refused requests fail with `net::ERR_BLOCKED_BY_CLIENT`.
  *
  * Default mechanism: Chrome-native CDP `Fetch` (see {@link EgressGuardMechanism}). A
- * browser this process launched is guarded at its browser target ("cdp-browser"), which
+ * browser this process launched — including a persistent profile, which Playwright
+ * gives a Browser handle — is guarded at its browser target ("cdp-browser"), which
  * covers popups, out-of-process iframes, dedicated and service workers from their first
  * request. A page of a browser we do not own (CDP attach) is guarded on its own
- * session ("cdp-page"). A whole Playwright context that has no browser-target session
- * (persistent profile, a new context in a person's browser) keeps the "route" guard,
- * which covers popups from their first request; pass `scope: "page"` to force per-page
- * CDP there. Playwright WebSockets are
- * checked at the handshake with `routeWebSocket` in every mode. Where no CDP session can
- * be opened (non-Chromium, test fakes) or `HYPERCRAWL_EGRESS_GUARD=route`, the Phase 2
- * `route` / request-interception guard is used instead.
+ * session ("cdp-page"); with a child-session-capable connection (Puppeteer, or a
+ * Playwright browser whose DevTools endpoint is known, see `cdpEndpoint`) the guard
+ * also auto-attaches, paused, to the popups that page opens and to its out-of-process
+ * iframes and workers, and guards each before its first request, without intercepting
+ * the person's other tabs. A whole Playwright context without a browser-target session
+ * is guarded the same way by browser context when its endpoint is known, and otherwise
+ * keeps the "route" guard (which covers its popups from their first request); pass
+ * `scope: "page"` to force per-page CDP there. WebSockets are checked at the handshake:
+ * `routeWebSocket` on Playwright, a CDP-installed `WebSocket` facade on Puppeteer pages
+ * and on auto-attached child targets. Where no CDP session can be opened
+ * (non-Chromium, test fakes) or `HYPERCRAWL_EGRESS_GUARD=route`, the Phase 2 `route` /
+ * request-interception guard is used instead.
  *
  * One mechanism per target: the CDP guard never registers a Playwright `route`, so it
  * coexists with other code's `route` handlers (resource blocking, lean load): Chrome
@@ -1160,13 +1727,14 @@ export async function installEgressRouteGuard(target: unknown, options: EgressRo
     try {
       let installed: EgressGuardMechanism | null = null;
       if (options.scope !== "page" && (await guardBrowser(target, entry))) installed = "cdp-browser";
-      // A whole context without a browser-target session (persistent profile, a
-      // person's browser) stays on route unless per-page was asked for: per-page CDP
-      // adopts new pages from the "page" event, after a popup's first request may have
-      // left, while route covers every page of the context from its first request.
+      // A whole Playwright context without a browser-target session (a context of an
+      // attached browser) gets CDP only where every page of it can be paused before its
+      // first request: over its DevTools endpoint (auto-attach by browser context), or
+      // per page when asked for. Otherwise it stays on route, which covers every page of
+      // the context from its first request.
       else if (
         options.scope !== "browser" &&
-        (options.scope === "page" || !isPlaywrightContext(target)) &&
+        (options.scope === "page" || !isPlaywrightContext(target) || devtoolsEndpointFor(target, options) !== null) &&
         (await guardPages(target, entry))
       ) {
         installed = "cdp-page";

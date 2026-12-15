@@ -1,0 +1,40 @@
+{
+  "kind": "spa",
+  "note": "Vue app: a long poll that never answers, an analytics beacon every 300 ms, data at 1.5 s",
+  "dataUrl": "/api/feed",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 0,
+      "markers": [
+        "vue"
+      ]
+    },
+    {
+      "at": 2550,
+      "textLength": 2500,
+      "markers": [
+        "vue"
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "at": 0,
+      "url": "/poll",
+      "duration": null
+    },
+    {
+      "at": 0,
+      "url": "/collect",
+      "duration": 20,
+      "every": 300,
+      "until": 20000
+    },
+    {
+      "at": 1500,
+      "url": "/api/feed",
+      "duration": 1000
+    }
+  ]
+}

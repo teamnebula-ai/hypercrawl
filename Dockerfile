@@ -115,6 +115,8 @@ RUN if [ -f /tmp/ci/.ci-ca.pem ]; then export NODE_EXTRA_CA_CERTS=/tmp/ci/.ci-ca
     && apt-get clean && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /root/.cache /root/.npm /tmp/ci /tmp/*
 
 COPY --from=build /app/packages/cli/dist/serve.mjs packages/cli/dist/serve.mjs
+# Office documents parse in a worker thread that imports this entry from next to serve.mjs.
+COPY --from=build /app/packages/cli/dist/office-parse.mjs packages/cli/dist/office-parse.mjs
 COPY deploy/docker-entrypoint.sh deploy/docker-entrypoint.sh
 
 # Non-root runtime user (the Playwright base used to provide pwuser).

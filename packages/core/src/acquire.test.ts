@@ -605,3 +605,49 @@ describe("cost accounting (W4)", () => {
     expect(defaultAcquireMaxUsd({ HYPERCRAWL_ACQUIRE_MAX_USD: "Infinity" })).toBe(Infinity);
   });
 });
+
+describe("text-verified rung (Phase 5 S2)", () => {
+  const needleIntent: Intent = { kind: "data", needle: "Acme Widget Pro" };
+  const verified = (over: Partial<RungResult> = {}): RungResult => ({
+    via: "text-verified",
+    data: { match: "Acme Widget Pro", text: "The Acme Widget Pro costs $49.", context: "..." },
+    markdown: "# page",
+    confidence: 0.6,
+    costUsd: 0,
+    slotSeconds: 0,
+    ...over,
+  });
+
+  it("succeeds for a data intent, unlike the bare markdown floor", () => {
+    expect(succeeded(needleIntent, verified())).toBe(true);
+    expect(succeeded(needleIntent, { via: "markdown", markdown: "Acme Widget Pro", costUsd: 0 })).toBe(false);
+  });
+
+  it("still requires the needle in the payload and rejects blocked results", () => {
+    expect(succeeded({ kind: "data", needle: "Other Thing" }, verified())).toBe(false);
+    expect(succeeded(needleIntent, verified({ blocked: true }))).toBe(false);
+    expect(succeeded(needleIntent, verified({ data: undefined }))).toBe(false);
+  });
+
+  it("acquire() stops at the text-verified rung and reports its via and confidence", async () => {
+    let laterRan = false;
+    const out = await acquire("https://x.test/p", needleIntent, {
+      ladder: [
+        { tier: 1, run: async () => verified() },
+        { tier: 3, run: async () => { laterRan = true; return null; } },
+      ],
+    });
+    expect(out.blocked).toBe(false);
+    expect(out.via).toBe("text-verified");
+    expect(out.confidence).toBe(0.6);
+    expect(laterRan).toBe(false);
+  });
+
+  it("a structured win carries no confidence marker", async () => {
+    const out = await acquire("https://x.test/p", needleIntent, {
+      ladder: [{ tier: 1, run: async () => ({ via: "hydration", data: [{ name: "Acme Widget Pro" }], costUsd: 0 }) }],
+    });
+    expect(out.via).toBe("hydration");
+    expect(out.confidence).toBeUndefined();
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { looksBlocked, fetchWithEscalation, EscalationTimeoutError, crawlBudgetMs, scrapeTimeoutMs, DEFAULT_CRAWL_BUDGET_MS, MIN_URL_SCRAPE_TIMEOUT_MS, MAX_URL_SCRAPE_TIMEOUT_MS } from "./escalate.js";
+import { looksBlocked, fetchWithEscalation, EscalationTimeoutError, crawlBudgetMs, pageBudgetMs, DEFAULT_PAGE_BUDGET_MS, isDeadHostError, scrapeTimeoutMs, DEFAULT_CRAWL_BUDGET_MS, MIN_URL_SCRAPE_TIMEOUT_MS, MAX_URL_SCRAPE_TIMEOUT_MS } from "./escalate.js";
 
 describe("looksBlocked", () => {
   it("flags anti-bot challenge markers", () => {
@@ -658,5 +658,158 @@ describe("fetchWithEscalation page budget (#230 AC5)", () => {
     const r = await fetchWithEscalation("https://walled.test", { fetchHtml, env: {} });
     expect(fetchHtml).toHaveBeenCalledWith("https://walled.test", undefined, undefined);
     expect(r.skipped).toBeUndefined();
+  });
+});
+
+describe("fetchWithEscalation page class", () => {
+  const loginWall = `<!doctype html><html><head><title>Sign in</title></head><body><main><h1>Sign in to your account</h1>
+<form><input type="email"><input type="password"><button>Sign in</button></form></main></body></html>`;
+  const BUNDLES = Array.from({ length: 4 }, (_, i) => `<script src="/s/chunk-${i}.js" defer></script>`).join("");
+  const shell = `<html><head><title>App</title><meta property="og:title" content="App"></head><body><div id="root"></div>${BUNDLES}</body></html>`;
+
+  it("an auth wall is returned from the direct fetch with its class and never escalates", async () => {
+    const fetchHtml = vi.fn(async () => ({ html: loginWall, status: 401 }));
+    const residential = vi.fn(async () => ({ html: "<h1>x</h1>", status: 200 }));
+    const unblockerFetch = vi.fn(async () => ({ html: "<h1>x</h1>", status: 200 }));
+    const r = await fetchWithEscalation("https://acme.example/r", {
+      reportPageClass: true,
+      fetchHtml: async (...a) => (a[1] ? residential() : fetchHtml()),
+      residentialProxy: "http://proxy.invalid:1", unblockerFetch,
+    });
+    expect(r.pageClass).toBe("auth-wall");
+    expect(r.escalated).toBe(false);
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+    expect(residential).not.toHaveBeenCalled();
+    expect(unblockerFetch).not.toHaveBeenCalled();
+  });
+
+  it("a 401 auth wall that looksBlocked-by-status would escalate is still not escalated", async () => {
+    const unblockerFetch = vi.fn(async () => ({ html: "<h1>x</h1>", status: 200 }));
+    const r = await fetchWithEscalation("https://acme.example/r", {
+      reportPageClass: true,
+      fetchHtml: async () => ({ html: loginWall, status: 401 }), unblockerFetch,
+    });
+    expect(r.blocked).toBe(false);
+    expect(unblockerFetch).not.toHaveBeenCalled();
+  });
+
+  it("a returned app shell is labelled app-shell instead of silently ok", async () => {
+    const r = await fetchWithEscalation("https://x.test/app", {
+      reportPageClass: true, fetchHtml: async () => ({ html: shell, status: 200 }) });
+    expect(r.pageClass).toBe("app-shell");
+    expect(r.blocked).toBe(false);
+  });
+
+  it("reports no pageClass unless asked (existing result shape is unchanged)", async () => {
+    const r = await fetchWithEscalation("https://x.test/", { fetchHtml: async () => ({ html: "<h1>ok</h1>", status: 200 }) });
+    expect("pageClass" in r).toBe(false);
+  });
+
+  it("a normal page is labelled content", async () => {
+    const r = await fetchWithEscalation("https://x.test/", {
+      reportPageClass: true,
+      fetchHtml: async () => ({ html: `<main><h1>Hi</h1>${"<p>Plenty of readable text in this paragraph for the reader.</p>".repeat(6)}</main>`, status: 200 }),
+    });
+    expect(r.pageClass).toBe("content");
+  });
+
+  it("a short sign-in gate that the thin-stub heuristic would block does not burn the ladder", async () => {
+    const gate = `<html><head><title>Reports</title></head><body><div><p>Please sign in to view reports.</p><a href="/auth">Sign in</a></div></body></html>`;
+    expect(looksBlocked(gate, 200)).toBe(true); // today: escalated like a bot block
+    const unblockerFetch = vi.fn(async () => ({ html: "<h1>x</h1>", status: 200 }));
+    const r = await fetchWithEscalation("https://acme.example/reports", {
+      reportPageClass: true,
+      fetchHtml: async () => ({ html: gate, status: 200 }), unblockerFetch, residentialProxy: "http://proxy.invalid:1",
+    });
+    expect(r.pageClass).toBe("auth-wall");
+    expect(r.escalated).toBe(false);
+    expect(r.blocked).toBe(false);
+    expect(unblockerFetch).not.toHaveBeenCalled();
+  });
+
+  it("a bare app shell (no publisher metadata) still goes up the ladder as before", async () => {
+    const bare = `<html><head></head><body><div id="root"></div>${BUNDLES}</body></html>`;
+    const unblockerFetch = vi.fn(async () => ({ html: `<main><h1>Hi</h1>${"<p>Plenty of readable text in this paragraph for the reader.</p>".repeat(6)}</main>`, status: 200 }));
+    const r = await fetchWithEscalation("https://x.test/app", {
+      reportPageClass: true, fetchHtml: async () => ({ html: bare, status: 200 }), unblockerFetch });
+    expect(unblockerFetch).toHaveBeenCalledTimes(1);
+    expect(r.pageClass).toBe("content");
+  });
+});
+
+
+describe("page budget when the caller sets none (F2)", () => {
+  it("defaults to 30s and reads HYPERCRAWL_PAGE_BUDGET_MS", () => {
+    expect(DEFAULT_PAGE_BUDGET_MS).toBe(30_000);
+    expect(pageBudgetMs({})).toBe(30_000);
+    expect(pageBudgetMs({ HYPERCRAWL_PAGE_BUDGET_MS: "12000" })).toBe(12_000);
+    expect(pageBudgetMs({ HYPERCRAWL_PAGE_BUDGET_MS: "junk" })).toBe(30_000);
+  });
+
+  it("0 turns the default page clock off", () => {
+    expect(pageBudgetMs({ HYPERCRAWL_PAGE_BUDGET_MS: "0" })).toBeNull();
+  });
+});
+
+describe("a dead host ends the ladder at once (F2)", () => {
+  it("recognises DNS failures and refused connections, not timeouts or blocks", () => {
+    expect(isDeadHostError(new Error("page.goto: net::ERR_NAME_NOT_RESOLVED at https://gone.test/"))).toBe(true);
+    expect(isDeadHostError(new Error("getaddrinfo ENOTFOUND gone.test"))).toBe(true);
+    expect(isDeadHostError(new Error("connect ECONNREFUSED 127.0.0.1:9"))).toBe(true);
+    expect(isDeadHostError(new Error("page.goto: net::ERR_CONNECTION_REFUSED at https://x.test/"))).toBe(true);
+    expect(isDeadHostError(new Error("page.goto: Timeout 30000ms exceeded."))).toBe(false);
+    expect(isDeadHostError(new Error("net::ERR_PROXY_CONNECTION_FAILED"))).toBe(false);
+    expect(isDeadHostError("nothing")).toBe(false);
+  });
+
+  it("does not try residential or the unblocker after the direct fetch hit a dead host", async () => {
+    const fetchHtml = vi.fn(async (_u: string, _p?: string): Promise<string> => {
+      throw new Error("page.goto: net::ERR_NAME_NOT_RESOLVED at https://gone.test/");
+    });
+    const unblockerFetch = vi.fn(async () => "<html><h1>never</h1></html>");
+    await expect(
+      fetchWithEscalation("https://gone.test", { fetchHtml, residentialProxy: "http://resi:1", unblockerFetch }),
+    ).rejects.toThrow(/ERR_NAME_NOT_RESOLVED/);
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+    expect(unblockerFetch).not.toHaveBeenCalled();
+  });
+
+  it("still escalates after an ordinary navigation timeout", async () => {
+    const timeout = new Error("page.goto: Timeout 30000ms exceeded.");
+    const fetchHtml = vi
+      .fn<(u: string, p?: string) => Promise<string>>()
+      .mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce("<html><body><h1>real content</h1></body></html>");
+    const r = await fetchWithEscalation("https://slow.test", { fetchHtml, residentialProxy: "http://resi:1" });
+    expect(r.via).toBe("residential");
+  });
+});
+
+describe("politeness waits do not spend the page budget (F2)", () => {
+  it("a throttle wait longer than the budget does not time the page out", async () => {
+    const started = Date.now();
+    const throttle = { wait: vi.fn(() => new Promise<void>((r) => setTimeout(r, 200))) };
+    const fetchHtml = vi.fn(async () => "<html><body><h1>ok</h1></body></html>");
+    const r = await fetchWithEscalation("https://slow-crawl-delay.test", {
+      fetchHtml,
+      throttle,
+      deadlineAt: started + 120,
+      minRungMs: 20,
+    });
+    expect(r.html).toContain("ok");
+    expect(r.via).toBe("direct");
+  });
+
+  it("the budget still bounds the fetch itself after the wait", async () => {
+    const started = Date.now();
+    const throttle = { wait: vi.fn(() => new Promise<void>((r) => setTimeout(r, 100))) };
+    const err = await fetchWithEscalation("https://hang.test", {
+      fetchHtml: () => new Promise<never>(() => {}),
+      throttle,
+      deadlineAt: started + 150,
+      minRungMs: 20,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(EscalationTimeoutError);
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 });

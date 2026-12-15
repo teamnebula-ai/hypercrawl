@@ -1,5 +1,11 @@
 # HyperCrawl
 
+## HyperCrawl 10x reads
+
+Public reads can start with a plain HTTP fetch before opening a browser.
+See [configuration](docs/CONFIG.md) for the fetch, document and spend controls.
+Run the offline benchmarks with `sh scripts/ci/bench.sh`.
+
 Self-hosted, cookie-aware web-automation engine. Turns any website into callable MCP tools
 (DOM-selector based), runs them headlessly with stealth on our own servers, and pulls live
 auth cookies on-demand from a real logged-in browser. Internal NEB tool — platforms run on

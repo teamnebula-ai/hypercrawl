@@ -1,6 +1,6 @@
 /**
- * Suite 8 — documents. PDF / DOCX / XLSX / PPTX extraction, and aria vs DOM
- * read_page size for the agent.
+ * Suite 8 — documents. PDF / DOCX / XLSX / PPTX and legacy DOC / XLS / PPT
+ * extraction, OCR of scanned PDFs, and aria vs DOM read_page size for the agent.
  *
  * Fixture documents are generated in-process (original content, see
  * packages/core/src/documents/__fixtures__/generate.ts); nothing binary is
@@ -10,14 +10,22 @@
  *
  * | Metric | Definition |
  * | --- | --- |
- * | recall.{pdf,docx,xlsx,pptx} | lowest multiset token recall of the gold text among that format's fixtures (target >= 0.95) |
+ * | recall.{pdf,docx,xlsx,pptx,doc,xls,ppt} | lowest multiset token recall of the gold text among that format's fixtures (target >= 0.95) |
  * | recallMin | lowest of the above |
  * | spanRecall | gold spans found verbatim (whitespace/case-normalised), over all fixtures |
  * | tableCellAccuracy | gold table cells recovered at the same row/column |
  * | orderCorrect | fixtures whose reading-order spans appear in order |
  * | scannedCorrect | fixtures whose scanned flag matches gold (scanned PDF detected, text PDFs not) |
  * | metadataCorrect | title/author/page count equal gold, over the fields gold sets |
- * | capsRespected | cap checks that behaved (bytes, pages, rows, cols, chars, zip bomb, time) / checks |
+ * | capsRespected | cap checks that behaved (bytes, pages, rows, cols, chars, zip bomb, time, office worker kill + memory cap) / checks |
+ * | ocr.available | 1 when tesseract.js and local English data are installed (no download ever) |
+ * | ocr.recall | token recall of the scanned-text fixture with OCR on (target >= 0.90; only when available) |
+ * | ocr.scannedKept | the scanned flag stays true with OCR on (1/0, only when available) |
+ * | ocr.offByDefault | with default limits the scanned fixture gets no OCR text (1/0) |
+ * | xlsxDatesCorrect | Excel date cells rendered as the expected ISO string (formats, 1900 bug, 1904 system) |
+ * | zip64Ok | an OOXML document re-packed as zip64 extracts with recall >= 0.95 (1/0) |
+ * | officeWorker | DOCX/XLSX/PPTX/DOC/XLS/PPT fixtures parsed in the worker thread / office fixtures |
+ * | proxyFollowed | a routed document fetch carries the render's proxy (1/0) |
  * | crawlMarkdownOk | document URLs whose crawl markdown (download-aborted render -> fetch) has recall >= 0.95 |
  * | needleFound | data intent with a needle inside the document succeeded / fixtures with a needle |
  * | ariaTokenRatio | Σ aria read_page tokens / Σ DOM read_page tokens on the saved agent pages (target <= 0.5) |
@@ -31,8 +39,15 @@
  */
 import * as path from "node:path";
 import {
+  HARBOUR_SCAN_LINES,
   bigXlsx,
+  datesXlsx,
+  documentFetchUsesRenderProxy,
   documentFixtures,
+  ocrAvailable,
+  runOfficeIsolation,
+  scannedTextPdf,
+  toZip64,
   inOrder,
   manyPagesPdf,
   runDocument,
@@ -46,6 +61,7 @@ import type { SuiteResult } from "../lib/types.js";
 import { BENCH_DIR, ratio, readJson, round } from "../lib/util.js";
 
 export const TARGET_RECALL = 0.95;
+export const TARGET_OCR_RECALL = 0.9;
 export const TARGET_ARIA_RATIO = 0.5;
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -53,6 +69,9 @@ const CONTENT_TYPES: Record<string, string> = {
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   xlsx: "application/octet-stream",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  doc: "application/msword",
+  xls: "application/vnd.ms-excel",
+  ppt: "application/octet-stream",
 };
 
 export function estimateTokens(s: string): number {
@@ -79,6 +98,13 @@ async function capChecks(): Promise<Array<{ id: string; ok: boolean; detail?: st
   const timed = await runDocument(manyPagesPdf(60), { timeoutMs: 1 });
   const elapsed = performance.now() - t0;
   out.push({ id: "timeout", ok: elapsed < 5000 && ((!timed.ok && timed.errorCode === "TIMEOUT") || timed.truncatedReasons.includes("time")), detail: `${Math.round(elapsed)} ms` });
+  const memo = documentFixtures().find((f) => f.kind === "docx")!;
+  const t1 = performance.now();
+  const hang = await runOfficeIsolation("docx", memo.bytes, "hang");
+  const hangMs = performance.now() - t1;
+  out.push({ id: "officeWorkerKill", ok: hang.errorCode === "TIMEOUT" && hangMs < 5000, detail: `${Math.round(hangMs)} ms` });
+  const oom = await runOfficeIsolation("docx", memo.bytes, "oom");
+  out.push({ id: "officeWorkerMemory", ok: oom.errorCode === "TOO_LARGE" });
   return out;
 }
 
@@ -141,6 +167,59 @@ export async function runDocuments(): Promise<SuiteResult> {
     });
   }
 
+  // R7: OCR, Excel dates, zip64, office worker, proxy pass-through.
+  const ocrOn = await ocrAvailable("eng");
+  const scan = scannedTextPdf();
+  const ocrOff = await runDocument(scan.bytes);
+  const ocrMetrics: Record<string, number> = {
+    "ocr.available": ocrOn ? 1 : 0,
+    "ocr.offByDefault": ocrOff.ok && ocrOff.scanned === true && !ocrOff.ocrPages?.length && tokenRecall(HARBOUR_SCAN_LINES, ocrOff.text) < 0.1 ? 1 : 0,
+  };
+  if (ocrOn) {
+    const t = performance.now();
+    const r = await runDocument(scan.bytes, { ocr: true });
+    const recall = r.ok ? tokenRecall(HARBOUR_SCAN_LINES, r.text) : 0;
+    ocrMetrics["ocr.recall"] = round(recall);
+    ocrMetrics["ocr.scannedKept"] = r.ok && r.scanned === true ? 1 : 0;
+    cases.push({ id: "ocr/harbour-scan.pdf", recall: round(recall), scanned: r.scanned ?? false, ms: Math.round(performance.now() - t) });
+  } else {
+    cases.push({ id: "ocr/harbour-scan.pdf", skipped: "tesseract.js or English language data not installed" });
+  }
+
+  const DATE_CASES: Array<{ label: string; v: number; fmt: number | string; want: string }> = [
+    { label: "builtin", v: 45366, fmt: 14, want: "2024-03-15" },
+    { label: "custom", v: 45366, fmt: "dd/mm/yyyy;@", want: "2024-03-15" },
+    { label: "datetime", v: 45366.604166666664, fmt: "yyyy-mm-dd hh:mm", want: "2024-03-15T14:30:00" },
+    { label: "time", v: 0.5, fmt: "h:mm:ss AM/PM", want: "12:00:00" },
+    { label: "elapsed", v: 1.25, fmt: "[h]:mm", want: "30:00:00" },
+    { label: "phantom", v: 60, fmt: 14, want: "1900-02-29" },
+    { label: "mar1", v: 61, fmt: 14, want: "1900-03-01" },
+    { label: "money", v: 1234.5, fmt: '"$"#,##0.00', want: "1234.5" },
+  ];
+  const DATE_1904 = [{ label: "epoch", v: 0, fmt: 14, want: "1904-01-01" }, { label: "later", v: 43904, fmt: 14, want: "2024-03-15" }];
+  let datesOk = 0;
+  for (const [set, opts] of [[DATE_CASES, {}], [DATE_1904, { date1904: true }]] as const) {
+    const r = await runDocument(datesXlsx(set, opts));
+    const got = Object.fromEntries((r.tables[0] ?? []).map((row) => [row[0], row[1]]));
+    for (const c of set) if (got[c.label] === c.want) datesOk++;
+  }
+  const datesTotal = DATE_CASES.length + DATE_1904.length;
+  cases.push({ id: "xlsx/dates", correct: `${datesOk}/${datesTotal}` });
+
+  const inv = fixtures.find((f) => f.name === "inventory.xlsx")!;
+  const z64 = await runDocument(toZip64(inv.bytes));
+  const zip64Ok = z64.ok && tokenRecall(inv.goldText, z64.markdown) >= TARGET_RECALL ? 1 : 0;
+  cases.push({ id: "zip64/inventory.xlsx", ok: zip64Ok === 1 });
+
+  const office = fixtures.filter((f) => f.kind !== "pdf");
+  let inWorker = 0;
+  for (const f of office) {
+    const r = await runOfficeIsolation(f.kind, f.bytes);
+    if (r.via === "worker") inWorker++;
+    cases.push({ id: `worker/${f.name}`, via: r.via ?? r.errorCode ?? "?" });
+  }
+  const proxyFollowed = (await documentFetchUsesRenderProxy(fixtures.find((f) => f.name === "report.pdf")!.bytes)) ? 1 : 0;
+
   const caps = await capChecks();
   for (const c of caps) cases.push({ id: `cap/${c.id}`, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) });
 
@@ -176,7 +255,13 @@ export async function runDocuments(): Promise<SuiteResult> {
     ariaTokenRatio,
     ariaCharRatio: ratio(ariaChars, domChars),
     ariaPages: snaps.pages.length,
-    targetsMet: recallMin >= TARGET_RECALL && ariaTokenRatio <= TARGET_ARIA_RATIO ? 1 : 0,
+    targetsMet: recallMin >= TARGET_RECALL && ariaTokenRatio <= TARGET_ARIA_RATIO &&
+      (!ocrOn || (ocrMetrics["ocr.recall"] ?? 0) >= TARGET_OCR_RECALL) ? 1 : 0,
+    ...ocrMetrics,
+    xlsxDatesCorrect: ratio(datesOk, datesTotal),
+    zip64Ok,
+    officeWorker: ratio(inWorker, office.length),
+    proxyFollowed,
     errors,
   };
   cases.push({ id: "aria/capturedWith", ...snaps.capturedWith });

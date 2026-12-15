@@ -338,3 +338,23 @@ describe("detectFormActionViaPage (over a fake DriverPage.evaluate)", () => {
     expect(await detectFormActionViaPage(fakePage(undefined, true))).toBeUndefined();
   });
 });
+
+describe("runExecuteApplication — model spend (R5 daily ledger)", () => {
+  const agentRun = (usdSpent: number): AgentResult => ({
+    data: null, transcript: [], finalUrl: "", finalMarkdown: "", stoppedReason: "finished", steps: 1, usdSpent,
+  });
+
+  it("reports the long-tail agent's model spend in both modes", async () => {
+    const dry = await runExecuteApplication(baseConfig, fakeDeps({ agentFill: async () => agentRun(0.042) }));
+    expect(dry.usdSpent).toBeCloseTo(0.042);
+    const sent = await runExecuteApplication({ ...baseConfig, confirm: true }, fakeDeps({ agentFill: async () => agentRun(0.01) }));
+    expect(sent.usdSpent).toBeCloseTo(0.01);
+  });
+
+  it("reports zero spend without an agent, and keeps spend a failed agent reported before throwing", async () => {
+    expect((await runExecuteApplication(baseConfig, fakeDeps({ agentFill: undefined }))).usdSpent).toBe(0);
+    const err = Object.assign(new Error("model down"), { usdSpent: 0.03 });
+    const out = await runExecuteApplication(baseConfig, fakeDeps({ agentFill: async () => { throw err; } }));
+    expect(out.usdSpent).toBeCloseTo(0.03);
+  });
+});

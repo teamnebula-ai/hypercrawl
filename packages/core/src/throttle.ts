@@ -46,6 +46,8 @@ export class HostThrottle {
   private readonly siteDelayMs: ((url: string) => Promise<number>) | undefined;
   /** Earliest time the NEXT request to a host may run. */
   private readonly nextAt = new Map<string, number>();
+  /** A host's site-delay lookup that a first request did not wait for. */
+  private readonly pendingSite = new Map<string, Promise<number>>();
   /** Sweep bookkeeping — see `sweep()`. */
   private sweepAt = 0;
 
@@ -82,13 +84,43 @@ export class HostThrottle {
     return this.nextAt.size;
   }
 
-  /** Resolve once it is polite to request `url`'s host. */
+  /**
+   * Resolve once it is polite to request `url`'s host.
+   *
+   * The site's own delay (robots.txt Crawl-delay) only spaces a request from the one before
+   * it, so a host's FIRST request does not wait for that lookup: the lookup starts at once, the
+   * request goes, and the delay is applied to the host's next slot when the lookup lands. A
+   * second request to the host waits for the lookup if it is still running, so the spacing the
+   * site asks for is honored from the second request on.
+   */
   async wait(url: string): Promise<void> {
-    // Look up the site's own delay first. The slot below is still read and reserved
-    // with no await in between, so concurrent callers for one host take separate slots.
-    const siteDelay = this.siteDelayMs ? Math.max(0, await this.siteDelayMs(url)) : 0;
-    const interval = Math.max(this.minIntervalMs, siteDelay);
     const host = hostKey(url);
+    let siteDelay = 0;
+    if (this.siteDelayMs) {
+      const pending = this.pendingSite.get(host);
+      if (pending) {
+        siteDelay = await pending;
+      } else if (!this.nextAt.has(host)) {
+        const startedAt = this.now();
+        const lookup = Promise.resolve()
+          .then(() => this.siteDelayMs!(url))
+          .then((d) => Math.max(0, Number.isFinite(d) ? d : 0), () => 0);
+        this.pendingSite.set(host, lookup);
+        void lookup.then((d) => {
+          if (this.pendingSite.get(host) === lookup) this.pendingSite.delete(host);
+          const next = this.nextAt.get(host);
+          const floor = startedAt + Math.max(this.minIntervalMs, d);
+          if (next !== undefined && next < floor) this.nextAt.set(host, floor);
+        });
+      } else {
+        siteDelay = await Promise.resolve()
+          .then(() => this.siteDelayMs!(url))
+          .then((d) => Math.max(0, Number.isFinite(d) ? d : 0), () => 0);
+      }
+    }
+    // The slot below is read and reserved with no await in between, so concurrent callers
+    // for one host take separate slots.
+    const interval = Math.max(this.minIntervalMs, siteDelay);
     const t = this.now();
     this.sweep(t);
     const earliest = this.nextAt.get(host) ?? t;

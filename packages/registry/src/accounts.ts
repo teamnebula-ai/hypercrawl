@@ -17,7 +17,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { accountLeases, platformAccounts, type Db } from "@hypercrawl/db";
 import { openJson, sealJson } from "./crypto.js";
 import {
@@ -123,6 +123,11 @@ export function rowToMeta(row: AccountRow): AccountMeta {
     ...(row.cooldownUntil != null ? { cooldownUntil: row.cooldownUntil.getTime() } : {}),
     ...(row.externalOrgId != null ? { dedicated: true as const } : {}),
   };
+}
+
+/** `now() + ms` on the database clock, for timestamp columns. */
+export function dbClockIn(ms: number): SQL<Date> {
+  return sql<Date>`now() + make_interval(secs => ${ms / 1000}::double precision)`;
 }
 
 export class AccountStore {
@@ -268,15 +273,18 @@ export class AccountStore {
   /** Apply a pool transition (markOk / markCooling / markBanned) to one account. */
   async markHealth(tenantId: string, id: string, patch: AccountHealthPatch): Promise<void> {
     return this.scope(tenantId, async (db) => {
-      const set: Partial<typeof platformAccounts.$inferInsert> & { updatedAt: Date } = {
+      const set: { [K in keyof typeof platformAccounts.$inferInsert]?: (typeof platformAccounts.$inferInsert)[K] | SQL } & { updatedAt: Date } = {
         updatedAt: new Date(),
         ...(patch.health !== undefined ? { health: patch.health } : {}),
         ...(patch.banCount !== undefined ? { banCount: patch.banCount } : {}),
         ...(patch.lastOkAt !== undefined
           ? { lastOkAt: patch.lastOkAt === null ? null : new Date(patch.lastOkAt) }
           : {}),
+        // The cooldown is rebased onto the database clock: its LENGTH comes from the
+        // caller's clock (cooldownUntil - this host's now), its end from now(), so a
+        // writer whose clock is off by minutes still cools the account for the full span.
         ...(patch.cooldownUntil !== undefined
-          ? { cooldownUntil: patch.cooldownUntil === null ? null : new Date(patch.cooldownUntil) }
+          ? { cooldownUntil: patch.cooldownUntil === null ? null : dbClockIn(patch.cooldownUntil - Date.now()) }
           : {}),
       };
       await db

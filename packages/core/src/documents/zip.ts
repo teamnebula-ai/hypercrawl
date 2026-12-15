@@ -45,6 +45,13 @@ export interface ZipArchive {
 const EOCD_SIG = 0x06054b50;
 const CEN_SIG = 0x02014b50;
 const LOC_SIG = 0x04034b50;
+const Z64_EOCD_SIG = 0x06064b50;
+const Z64_LOC_SIG = 0x07064b50;
+
+/** A 64-bit header field as a number; -1 past what a Buffer can address anyway. */
+function toSafeInt(v: bigint): number {
+  return v > BigInt(Number.MAX_SAFE_INTEGER) ? -1 : Number(v);
+}
 
 /** True when the bytes start with a local-file-header signature. */
 export function looksLikeZip(buf: Uint8Array): boolean {
@@ -60,24 +67,61 @@ export function openZip(input: Uint8Array, limits: Partial<ZipLimits> = {}): Zip
     if (buf.readUInt32LE(i) === EOCD_SIG) { eocd = i; break; }
   }
   if (eocd < 0) throw new ZipError("not a zip archive (no end of central directory)");
-  const count = buf.readUInt16LE(eocd + 10);
-  const cdSize = buf.readUInt32LE(eocd + 12);
-  const cdOffset = buf.readUInt32LE(eocd + 16);
-  if (count === 0xffff || cdOffset === 0xffffffff) throw new ZipError("zip64 archives are not supported");
+  let count = buf.readUInt16LE(eocd + 10);
+  let cdSize = buf.readUInt32LE(eocd + 12);
+  let cdOffset = buf.readUInt32LE(eocd + 16);
+  if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    // zip64: a locator just before the EOCD points at the zip64 end record.
+    const loc = eocd - 20;
+    if (loc < 0 || buf.readUInt32LE(loc) !== Z64_LOC_SIG) throw new ZipError("zip64 archive without a zip64 locator");
+    const rec = toSafeInt(buf.readBigUInt64LE(loc + 8));
+    if (rec < 0 || rec + 56 > buf.length || buf.readUInt32LE(rec) !== Z64_EOCD_SIG) throw new ZipError("corrupt zip64 end of central directory");
+    count = toSafeInt(buf.readBigUInt64LE(rec + 32));
+    cdSize = toSafeInt(buf.readBigUInt64LE(rec + 40));
+    cdOffset = toSafeInt(buf.readBigUInt64LE(rec + 48));
+  }
   if (count > lim.maxEntries) throw new ZipError(`zip has ${count} entries (cap ${lim.maxEntries})`);
-  if (cdOffset + cdSize > buf.length) throw new ZipError("truncated zip central directory");
+  if (cdOffset < 0 || cdSize < 0 || cdOffset + cdSize > buf.length) throw new ZipError("truncated zip central directory");
 
   const entries = new Map<string, Entry>();
   let p = cdOffset;
   for (let n = 0; n < count; n++) {
     if (p + 46 > buf.length || buf.readUInt32LE(p) !== CEN_SIG) throw new ZipError("corrupt zip central directory");
     const method = buf.readUInt16LE(p + 10);
-    const compressedSize = buf.readUInt32LE(p + 20);
+    let compressedSize = buf.readUInt32LE(p + 20);
+    const uncompressedSize = buf.readUInt32LE(p + 24);
     const nameLen = buf.readUInt16LE(p + 28);
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
-    const localOffset = buf.readUInt32LE(p + 42);
+    let localOffset = buf.readUInt32LE(p + 42);
+    if (p + 46 + nameLen + extraLen > buf.length) throw new ZipError("corrupt zip central directory");
     const name = buf.toString("utf8", p + 46, p + 46 + nameLen);
+    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
+      // zip64 extended information extra field (0x0001): the 0xFFFFFFFF fields, in order.
+      let x = p + 46 + nameLen;
+      const xEnd = x + extraLen;
+      while (x + 4 <= xEnd) {
+        const id = buf.readUInt16LE(x);
+        const size = buf.readUInt16LE(x + 2);
+        if (id === 0x0001) {
+          let q = x + 4;
+          const take = (): number => {
+            if (q + 8 > x + 4 + size) throw new ZipError(`corrupt zip64 extra field for ${name}`);
+            const v = toSafeInt(buf.readBigUInt64LE(q));
+            q += 8;
+            return v;
+          };
+          if (uncompressedSize === 0xffffffff) take();
+          if (compressedSize === 0xffffffff) compressedSize = take();
+          if (localOffset === 0xffffffff) localOffset = take();
+          break;
+        }
+        x += 4 + size;
+      }
+      if (compressedSize < 0 || localOffset < 0 || compressedSize === 0xffffffff || localOffset === 0xffffffff) {
+        throw new ZipError(`zip64 entry ${name} has no usable size`);
+      }
+    }
     if (!entries.has(name)) entries.set(name, { name, method, compressedSize, localOffset });
     p += 46 + nameLen + extraLen + commentLen;
   }

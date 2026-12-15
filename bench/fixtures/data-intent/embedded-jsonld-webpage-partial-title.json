@@ -1,0 +1,1 @@
+{"url":"https://ledgerly.example/pricing","needle":"Pricing","gold":{"success":false,"relevant":[]},"note":"Guard: a WebPage node is page identity only; a needle that is not its title (here only a word inside it) must not be satisfied by it."}

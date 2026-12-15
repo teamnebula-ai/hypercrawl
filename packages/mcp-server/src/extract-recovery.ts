@@ -1,4 +1,4 @@
-import { runExtractTool, type ExtractResult } from "@hypercrawl/core";
+import { runExtractTool, stampStructure, type ExtractResult } from "@hypercrawl/core";
 import type { Template, ToolDef } from "@hypercrawl/shared";
 
 export interface ExtractionDrift {
@@ -101,15 +101,18 @@ export async function regenerateExtractor(
     return { attempted: true, promoted: false, reason: "schema-changed", driftScore: drift.score };
   }
 
-  const promotedTool: ToolDef = {
-    ...currentTool,
-    _ghost_meta: {
-      ...currentMeta,
-      selectors: candidateMeta.selectors,
-      version: candidateMeta.version,
-      generated_at: candidateMeta.generated_at,
+  const promotedTool: ToolDef = stampStructure(
+    {
+      ...currentTool,
+      _ghost_meta: {
+        ...currentMeta,
+        selectors: candidateMeta.selectors,
+        version: candidateMeta.version,
+        generated_at: candidateMeta.generated_at,
+      },
     },
-  };
+    input.html, // refreshed on this page: remember its structure
+  );
   const candidateResult = runExtractTool(promotedTool, input.html);
   const missingOriginalFields = drift.expectedFields.filter(
     (field) => !candidateResult.fields[field]?.length,

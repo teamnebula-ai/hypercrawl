@@ -56,5 +56,7 @@ packages/extension/hosted.json
 
 # Real-page benchmark corpus: raw third-party HTML is never committed (only bench/corpus/manifest.json).
 bench/corpus/raw/
+# Second-vantage snapshots (bench/corpus/vantages.json is the committed index).
+bench/corpus/vantages/
 # Generated static results page (docs/benchmark.md is the committed summary).
 bench/report/out/

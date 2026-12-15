@@ -27,6 +27,7 @@ import {
   configuredEgressIsIpRoyal,
 } from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
+import { challengeKind, challengeWaitMs, staticBlockWaitMs } from "./challenge-kind.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
 import { resolveBackend, getBackend } from "./backend/registry.js";
 import type { BackendId, EnginePage, OpenPageSpec } from "./backend/types.js";
@@ -175,7 +176,7 @@ export interface FetchOptions {
   /** Wait for an in-browser JS challenge (AWS WAF / Cloudflare) to self-solve before
    *  capturing. Default on; set false to capture immediately. */
   solveChallenge?: boolean;
-  /** Max time to wait for a JS challenge to resolve (ms, default 20000). */
+  /** Max time to wait for a JS challenge to resolve (ms, default HYPERCRAWL_CHALLENGE_WAIT_MS = 8000). */
   challengeTimeoutMs?: number;
   /** Opt-in PAID visible-CAPTCHA solving (reCAPTCHA/hCaptcha/Turnstile) via the configured
    *  solver (HYPERCRAWL_CAPTCHA_API_KEY). Off by default — each solve costs money. */
@@ -241,8 +242,10 @@ export interface ChallengePage {
 export interface ChallengeOptions {
   /** Default true. When false, returns the current content without waiting. */
   enabled?: boolean;
-  /** Max total wait (ms, default 20000). */
+  /** Max total wait (ms). Default HYPERCRAWL_CHALLENGE_WAIT_MS (8000). */
   timeoutMs?: number;
+  /** A block page that stays unchanged this long is given up on (ms). Default HYPERCRAWL_STATIC_BLOCK_WAIT_MS (3000). */
+  staticTimeoutMs?: number;
   /** Poll interval (ms, default 1500). */
   intervalMs?: number;
   /** Injectable clock for tests. */
@@ -285,16 +288,34 @@ export async function waitForChallengeResolved(
   if (opts.enabled === false) return { solved: !looksBlocked(html), html };
   if (!looksBlocked(html)) return { solved: true, html };
 
-  const timeoutMs = opts.timeoutMs ?? 20000;
+  // Waiting only helps a challenge that solves itself, or a page still filling in. A block page
+  // that stops changing (a captcha gate, a denial page) is given up on after `staticTimeoutMs`.
+  const timeoutMs = opts.timeoutMs ?? challengeWaitMs();
+  const staticTimeoutMs = opts.staticTimeoutMs ?? staticBlockWaitMs();
   const intervalMs = opts.intervalMs ?? 1500;
   const now = opts.now ?? Date.now;
   const start = now();
+  let lastChange = start;
+  let previous = fingerprint(html);
+  let kind = challengeKind(html);
   while (now() - start < timeoutMs) {
     await page.waitForTimeout(intervalMs);
     html = await readContent();
     if (!looksBlocked(html)) return { solved: true, html };
+    const current = fingerprint(html);
+    if (current !== previous) {
+      previous = current;
+      lastChange = now();
+      kind = challengeKind(html);
+    }
+    if (kind === "static" && now() - lastChange >= staticTimeoutMs) break;
   }
   return { solved: false, html };
+}
+
+/** The page without scripts or markup spacing, so a rotating token does not look like progress. */
+function fingerprint(html: string): string {
+  return html.replace(/<script\b[\s\S]*?<\/script>/gi, "").replace(/\s+/g, " ");
 }
 
 /**
@@ -326,7 +347,9 @@ export async function attachBrowser(cdpUrl: string): Promise<Browser> {
   try {
     const browser = await chromium.connectOverCDP(cdpUrl);
     // Never intercept at a person's browser target (every one of their tabs).
-    markExternalBrowser(browser);
+    // The DevTools URL lets a page-scope guard auto-attach to that tab's popups, frames
+    // and workers (paused until guarded) without touching the person's other tabs.
+    markExternalBrowser(browser, cdpUrl);
     return browser;
   } catch (err) {
     throw new Error(
@@ -1110,7 +1133,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       // Fetch session on this page. Under the route fallback it is registered last so
       // it runs first and defers allowed requests to the resource filter, and never
       // fetches navigations from this process (see EgressRouteGuardOptions).
-      await installEgressRouteGuard(page, { scope: "page", allowWith: "fallback", navigationFetch: false });
+      await installEgressRouteGuard(page, { scope: "page", allowWith: "fallback", navigationFetch: false, cdpEndpoint: cdpUrl });
       const close = async (): Promise<void> => {
         // Close only the tab we opened, then disconnect. The browser and every
         // tab the person already had stay exactly as they left them.
@@ -1167,11 +1190,12 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
     // No Browser handle exists before launch, so the context-level UA (what workers and
     // popups start with) comes from the bundled Chromium's version; once launched, the
     // real version is read over CDP and pushed into every page (applyStealthIdentity).
+    const launchUserAgent = opts.userAgent ?? DEFAULT_USER_AGENT;
     const context = await chromium.launchPersistentContext(opts.userDataDir, {
       headless: opts.headless ?? true,
       ...(opts.executablePath ? { executablePath: opts.executablePath } : {}),
       args: serverBrowserArgs(process.env, opts.launch?.args ?? []),
-      userAgent: opts.userAgent ?? DEFAULT_USER_AGENT,
+      userAgent: launchUserAgent,
       locale: "en-US",
       viewport: opts.viewport ?? { width: 1366, height: 900 },
       extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
@@ -1190,9 +1214,14 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
         await context.addCookies(seedCookies as Parameters<typeof context.addCookies>[0]);
       }
       // A persistent context opens with one page already; reuse it rather than
-      // leaving an orphan blank tab behind. No Browser handle, so the guard uses the
-      // route mechanism here (every page and popup from its first request).
-      await installEgressRouteGuard(context, { requestHeaders: clientHintRewriter(identity) });
+      // leaving an orphan blank tab behind. Playwright gives a persistent context a
+      // Browser handle, so the guard sits at the browser target (every page, popup,
+      // frame and worker from its first request, sent from Chrome's own stack). Popups
+      // and workers start with the launch UA (the bundled version, chosen before the
+      // running one was known): the guard rewrites it to the identity's UA and hints.
+      await installEgressRouteGuard(context, {
+        requestHeaders: clientHintRewriter(identity, { userAgentAliases: [launchUserAgent] }),
+      });
       const page = context.pages()[0] ?? (await context.newPage());
       await stealthIdentityReady(context, page);
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));

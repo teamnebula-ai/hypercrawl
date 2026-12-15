@@ -1,0 +1,28 @@
+{
+  "kind": "spa",
+  "note": "Next.js SSR content plus one client-side fetch right after load",
+  "dataUrl": "/api/prices",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 2500,
+      "markers": [
+        "next"
+      ]
+    },
+    {
+      "at": 950,
+      "textLength": 2700,
+      "markers": [
+        "next"
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "at": 200,
+      "url": "/api/prices",
+      "duration": 700
+    }
+  ]
+}

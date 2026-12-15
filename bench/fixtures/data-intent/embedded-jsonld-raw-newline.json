@@ -1,0 +1,1 @@
+{"url":"https://jobs.ats.example/example-tools/069c4628-88d7-4e4d-b393-c996fc7f3076","needle":"Senior / Staff Product Engineer","gold":{"success":true,"relevant":["JobPosting","FULLTIME"]},"note":"Ashby-style job page (live corpus miss): the JobPosting JSON-LD has a raw newline and tab inside its description string, so strict JSON.parse drops the whole record."}

@@ -63,7 +63,9 @@ describe("hypercrawl_crawl fetch-error envelopes (#230)", () => {
     expect(plain.isError).not.toBe(true);
     expect(short.isError).not.toBe(true);
     expect(long.isError).not.toBe(true);
-    expect(seen[0]).toBeNull();
+    // No caller budget: the default page budget (HYPERCRAWL_PAGE_BUDGET_MS, 30s) is the page clock.
+    expect(seen[0]).toBeGreaterThanOrEqual(started + 30_000);
+    expect(seen[0]!).toBeLessThanOrEqual(Date.now() + 30_000);
     expect(seen[1]).toBeGreaterThanOrEqual(started + 45_000);
     expect(seen[1]!).toBeLessThanOrEqual(Date.now() + 45_000);
     expect(seen[2]).toBeGreaterThanOrEqual(started + 120_000);

@@ -17,8 +17,11 @@
  * has passed is free. Heartbeat and release are fenced by the lease id, so a
  * holder that lost its lease cannot extend or free the next holder's.
  *
- * Times are the caller's clock (epoch ms) so tests can move time; servers in
- * one deployment are expected to run NTP-synchronised clocks.
+ * Every comparison and every stamp (expiry, heartbeat, LRU, budget windows,
+ * cooldown) uses the DATABASE clock (`now()`), never the caller's: workers
+ * whose host clocks disagree by minutes still agree on who holds an account.
+ * `LeaseRequest.now` / the `now` arguments are accepted for interface parity
+ * with the in-memory leaser and ignored here.
  *
  * The types mirror @hypercrawl/platforms' AccountLeaser structurally; the
  * registry does not depend on the platforms package (see accounts.ts).
@@ -71,7 +74,9 @@ export interface LeaseOutcome {
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const at = (ms: number) => new Date(ms);
+/** Start of the current UTC hour / day on the database clock. */
+const HOUR_START = sql`date_trunc('hour', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`;
+const DAY_START = sql`date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`;
 
 type Row = Record<string, unknown>;
 async function rows(db: Db, q: SQL): Promise<Row[]> {
@@ -87,21 +92,19 @@ export class AccountLeaseStore {
   }
 
   async acquireLease(req: LeaseRequest): Promise<LeaseAcquireResult> {
-    const { tenantId, platform, now, budget } = req;
+    const { tenantId, platform, budget } = req;
     if (req.accountId !== undefined && !UUID.test(req.accountId)) return { ok: false, reason: "not_found" };
-    const hourStart = at(Math.floor(now / HOUR_MS) * HOUR_MS);
-    const dayStart = at(Math.floor(now / DAY_MS) * DAY_MS);
-    const nowAt = at(now);
     const which = req.accountId !== undefined
       ? sql`pa.id = ${req.accountId}`
       : sql`pa.platform = ${platform} AND pa.external_org_id IS NULL`;
-    const free = sql`(l.lease_expires_at IS NULL OR l.lease_expires_at <= ${nowAt})`;
-    const withinBudget = sql`(${budget.perHour} = 0 OR l.hour_window_start IS DISTINCT FROM ${hourStart} OR l.hour_count < ${budget.perHour})
-      AND (${budget.perDay} = 0 OR l.day_window_start IS DISTINCT FROM ${dayStart} OR l.day_count < ${budget.perDay})`;
+    const free = sql`(l.lease_expires_at IS NULL OR l.lease_expires_at <= now())`;
+    const withinBudget = sql`(${budget.perHour} = 0 OR l.hour_window_start IS DISTINCT FROM ${HOUR_START} OR l.hour_count < ${budget.perHour})
+      AND (${budget.perDay} = 0 OR l.day_window_start IS DISTINCT FROM ${DAY_START} OR l.day_count < ${budget.perDay})`;
     const healthy = req.accountId !== undefined
       ? sql`TRUE`
       : sql`NOT l.reauth_required AND (pa.health = 'healthy'
-          OR (pa.health = 'cooling' AND (pa.cooldown_until IS NULL OR pa.cooldown_until <= ${nowAt})))`;
+          OR (pa.health = 'cooling' AND (pa.cooldown_until IS NULL OR pa.cooldown_until <= now())))`;
+    const ttlSecs = req.ttlMs / 1000;
 
     return this.scope(tenantId, (db) => db.transaction(async (tx) => {
       await tx.execute(sql`INSERT INTO hypercrawl.account_leases (account_id, tenant_id)
@@ -115,40 +118,40 @@ export class AccountLeaseStore {
         ORDER BY GREATEST(COALESCE(l.last_leased_at, '-infinity'::timestamptz), COALESCE(pa.last_ok_at, '-infinity'::timestamptz)), pa.id
         LIMIT 1
         FOR UPDATE OF l SKIP LOCKED`);
-      if (!pick) return this.refusal(tx, req, nowAt);
+      if (!pick) return this.refusal(tx, req);
       const leaseId = randomUUID();
-      const expires = at(now + req.ttlMs);
       const [won] = await rows(tx, sql`UPDATE hypercrawl.account_leases SET
           lease_id = ${leaseId}, holder = ${req.holder}, purpose = ${req.purpose},
-          leased_at = ${nowAt}, heartbeat_at = ${nowAt}, lease_expires_at = ${expires}, last_leased_at = ${nowAt},
-          hour_count = CASE WHEN hour_window_start = ${hourStart} THEN hour_count + 1 ELSE 1 END,
-          hour_window_start = ${hourStart},
-          day_count = CASE WHEN day_window_start = ${dayStart} THEN day_count + 1 ELSE 1 END,
-          day_window_start = ${dayStart},
+          leased_at = now(), heartbeat_at = now(), lease_expires_at = now() + make_interval(secs => ${ttlSecs}::double precision),
+          last_leased_at = now(),
+          hour_count = CASE WHEN hour_window_start = ${HOUR_START} THEN hour_count + 1 ELSE 1 END,
+          hour_window_start = ${HOUR_START},
+          day_count = CASE WHEN day_window_start = ${DAY_START} THEN day_count + 1 ELSE 1 END,
+          day_window_start = ${DAY_START},
           updated_at = now()
         WHERE tenant_id = ${tenantId} AND account_id = ${pick.account_id as string}
-          AND (lease_expires_at IS NULL OR lease_expires_at <= ${nowAt})
-        RETURNING account_id`);
+          AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+        RETURNING account_id, leased_at, lease_expires_at`);
       if (!won) return { ok: false as const, reason: "busy" as const };
       return {
         ok: true as const,
         lease: {
           leaseId, accountId: pick.account_id as string, tenantId, platform: pick.platform as string,
-          purpose: req.purpose, holder: req.holder, acquiredAt: now, expiresAt: now + req.ttlMs,
+          purpose: req.purpose, holder: req.holder, acquiredAt: ms(won.leased_at)!, expiresAt: ms(won.lease_expires_at)!,
           strikes: Number(pick.strikes ?? 0),
         },
       };
     }));
   }
 
-  /** Why nothing could be leased (one named account: busy, budget, or not found). */
-  private async refusal(tx: Db, req: LeaseRequest, nowAt: Date): Promise<LeaseAcquireResult> {
+  /** Why nothing could be leased (one named account: busy, budget, or not found), timed on the database clock. */
+  private async refusal(tx: Db, req: LeaseRequest): Promise<LeaseAcquireResult> {
     if (req.accountId === undefined) return { ok: false, reason: "none_available" };
-    const [row] = await rows(tx, sql`SELECT l.lease_expires_at, l.hour_window_start, l.hour_count, l.day_window_start, l.day_count
+    const [row] = await rows(tx, sql`SELECT now() AS db_now, l.lease_expires_at, l.hour_window_start, l.hour_count, l.day_window_start, l.day_count
       FROM hypercrawl.platform_accounts pa LEFT JOIN hypercrawl.account_leases l ON l.account_id = pa.id
       WHERE pa.tenant_id = ${req.tenantId} AND pa.id = ${req.accountId}`);
     if (!row) return { ok: false, reason: "not_found" };
-    const now = nowAt.getTime();
+    const now = ms(row.db_now)!;
     const expires = ms(row.lease_expires_at);
     if (expires !== undefined && expires > now) return { ok: false, reason: "busy", retryAfterMs: expires - now };
     const hourStart = Math.floor(now / HOUR_MS) * HOUR_MS;
@@ -161,18 +164,18 @@ export class AccountLeaseStore {
     return { ok: false, reason: "busy" };
   }
 
-  async heartbeatLease(lease: AccountLease, ttlMs: number, now: number): Promise<boolean> {
+  async heartbeatLease(lease: AccountLease, ttlMs: number, _now?: number): Promise<boolean> {
     return this.scope(lease.tenantId, async (db) => {
       const out = await rows(db, sql`UPDATE hypercrawl.account_leases
-        SET lease_expires_at = ${at(now + ttlMs)}, heartbeat_at = ${at(now)}, updated_at = now()
+        SET lease_expires_at = now() + make_interval(secs => ${ttlMs / 1000}::double precision), heartbeat_at = now(), updated_at = now()
         WHERE tenant_id = ${lease.tenantId} AND account_id = ${lease.accountId} AND lease_id = ${lease.leaseId}
-          AND lease_expires_at > ${at(now)}
+          AND lease_expires_at > now()
         RETURNING account_id`);
       return out.length === 1;
     });
   }
 
-  async releaseLease(lease: AccountLease, outcome: LeaseOutcome, _now: number): Promise<void> {
+  async releaseLease(lease: AccountLease, outcome: LeaseOutcome, _now?: number): Promise<void> {
     const setReason = outcome.lastBlockReason !== undefined;
     await this.scope(lease.tenantId, (db) => db.transaction(async (tx) => {
       await tx.execute(sql`UPDATE hypercrawl.account_leases

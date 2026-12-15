@@ -127,3 +127,30 @@ describe("TemplateSchema", () => {
     expect(t.template_version).toBe("1.0.0");
   });
 });
+
+describe("structure fingerprint on selector tools (additive)", () => {
+  const meta = {
+    type: "extract",
+    domain: "a.test",
+    url_pattern: "a.test/p",
+    version: 1,
+    generated_at: "2026-01-01T00:00:00.000Z",
+    selectors: { f: validSet },
+  };
+  const def = (m: object) => ({ name: "t", description: "d", inputSchema: {}, _ghost_meta: m });
+
+  it("parses legacy selector tools without a structure and does not invent one", () => {
+    const t = ToolDefSchema.parse(def(meta));
+    expect("structure" in t._ghost_meta).toBe(false);
+  });
+
+  it("round-trips a stored structure fingerprint", () => {
+    const structure = { v: 1, root: "abc", nodes: 12, regions: [["body>main", "h1", 9]], sketch: "1,2,3", deps: { "h3": [["h1", "s1"]] } };
+    const t = ToolDefSchema.parse(def({ ...meta, structure }));
+    expect((t._ghost_meta as { structure?: unknown }).structure).toEqual(structure);
+  });
+
+  it("rejects a malformed structure", () => {
+    expect(() => ToolDefSchema.parse(def({ ...meta, structure: { v: 2 } }))).toThrow();
+  });
+});

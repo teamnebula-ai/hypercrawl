@@ -211,8 +211,11 @@ export const ENV_VARS = {
   HYPERCRAWL_RUNS_ENABLED: v({ group: "core", schema: flag(false), default: "0", description: "Start background run workers in `serve` (needs DATABASE_URL and APP_DATABASE_URL)." }),
   HYPERCRAWL_ACQUIRE_MAX_USD: v({ group: "core", schema: num(0.5, 0, undefined, true), default: "0.5", description: "Default per-acquire spend cap in USD when the caller sets none. `Infinity` disables the cap." }),
   HYPERCRAWL_LEARNING: v({ group: "core", schema: flag(true), default: "1", description: "Learn and reuse API replays and extractors per host and page pattern, so repeat runs start at the cheapest rung known to work. Set 0 to turn learning off (routing stats are still recorded)." }),
+  HYPERCRAWL_LEARN_SETTLE_MAX_MS: v({ group: "core", schema: int(6000, 0, 60000), default: "6000", description: "Cap (ms) on the learning pass's settle after page load. Pages that look like single-page apps are held until network and DOM go quiet so late data requests are recorded; static pages are not held at all." }),
   HYPERCRAWL_DATA_RELEVANCE: v({ group: "core", schema: flag(true), default: "1", description: "Require extracted records to be relevant to the request. 0 restores the old any-record behaviour." }),
+  HYPERCRAWL_DATA_TEXT_VERIFIED: v({ group: "core", schema: flag(true), default: "1", description: "Let a data request with a needle succeed from the page's main text when no structured data (API replay, hydration, JSON-LD) carries it. The needle must be a whole-token match in main content on a page that is not blocked, a soft 404, a login wall or an empty app shell. The result is marked `text-verified` with a lower confidence. 0 restores structured-data-only success." }),
   HYPERCRAWL_HEAL_MIN_CONFIDENCE: v({ group: "core", schema: num(0.7, 0, 1), default: "0.7", description: "Minimum confidence for a self-healed extractor to be accepted. 0 disables the floor." }),
+  HYPERCRAWL_STRUCTURE_REUSE: v({ group: "core", schema: flag(true), default: "1", description: "Check a stored extract tool's DOM structure fingerprint before running it on a revisit: and report reuse / heal / regenerate in the extract result (advisory; the tool always runs). 0 restores the behaviour before structure checks: no check, no metadata." }),
 
   // ---- server
   HYPERCRAWL_HTTP_HOST: v({ group: "server", schema: strDefault("127.0.0.1"), default: "127.0.0.1", description: "Interface the HTTP transport binds to." }),
@@ -223,10 +226,11 @@ export const ENV_VARS = {
   HYPERCRAWL_MAX_SESSIONS: v({ group: "server", schema: int(4, 1), default: "4", description: "Maximum concurrent interactive browser sessions." }),
   HYPERCRAWL_QUOTA_REQUESTS_PER_MINUTE: v({ group: "scale", schema: int(0, 0), default: "0", description: "Default per-tenant request rate (token bucket refill per minute) for HTTP MCP, /v1 and stdio tool calls. 0 disables the limit." }),
   HYPERCRAWL_QUOTA_BURST: v({ group: "scale", schema: intOpt(0), description: "Default token bucket capacity. Unset uses the requests/minute value." }),
-  HYPERCRAWL_QUOTA_BROWSER_CONTEXTS: v({ group: "scale", schema: int(0, 0), default: "0", description: "Default per-tenant limit on concurrent browser contexts (interactive sessions plus rendered fetches) on each replica. 0 disables the limit." }),
+  HYPERCRAWL_QUOTA_BROWSER_CONTEXTS: v({ group: "scale", schema: int(0, 0), default: "0", description: "Default per-tenant limit on concurrent browser contexts across all replicas (rendered fetches, interactive sessions, agent, apply and account browsers). Shared through Postgres when DATABASE_URL is set. 0 disables the limit." }),
   HYPERCRAWL_QUOTA_USD_PER_DAY: v({ group: "scale", schema: num(0, 0), default: "0", description: "Default per-tenant spend cap per UTC day in USD (acquire spend plus async run cost). 0 disables the cap." }),
   HYPERCRAWL_QUOTA_OVERRIDES: v({ group: "scale", schema: str(), example: '{"acme":{"requestsPerMinute":600,"usdPerDay":25}}', description: "JSON map of tenant id to quota overrides (requestsPerMinute, burst, maxBrowserContexts, usdPerDay). A hypercrawl.tenant_quotas row takes precedence." }),
-  HYPERCRAWL_QUOTA_CONTEXT_WAIT_MS: v({ group: "scale", schema: int(10000, 0), default: "10000", description: "How long a rendered fetch waits for a free browser-context slot before failing with a quota error." }),
+  HYPERCRAWL_QUOTA_CONTEXT_LEASE_MS: v({ group: "scale", schema: int(60000, 1000), default: "60000", description: "Lease length of one browser-context slot in the shared quota store. Open contexts are renewed every third of it; a crashed replica's slots free once it passes." }),
+  HYPERCRAWL_QUOTA_CONTEXT_WAIT_MS: v({ group: "scale", schema: int(10000, 0), default: "10000", description: "How long a rendered fetch, agent, apply or account browser waits for a free browser-context slot before failing with a quota error." }),
   HYPERCRAWL_QUOTA_STORE: v({ group: "scale", schema: oneOf(["auto", "memory", "postgres"] as const, "auto"), default: "auto", description: "Where request buckets and daily spend live. auto uses Postgres when DATABASE_URL is set (correct across replicas), else process memory." }),
   HYPERCRAWL_SESSION_STORE: v({ group: "scale", schema: oneOf(["auto", "memory", "postgres"] as const, "auto"), default: "auto", description: "Where MCP browser-session ownership is recorded. auto uses Postgres when DATABASE_URL is set, else process memory (single replica)." }),
   HYPERCRAWL_REPLICA_URL: v({ group: "scale", schema: url(HTTP), example: "http://10.0.0.12:8080", description: "This replica's internal base URL. Other replicas forward requests for browser sessions this replica owns to it. Unset uses http://<bind host>:<port>." }),
@@ -319,13 +323,21 @@ export const ENV_VARS = {
 
   // ---- crawl
   HYPERCRAWL_CRAWL_BUDGET_MS: v({ group: "crawl", schema: int(55_000, 1), default: "55000", description: "Per-page escalation ladder time budget." }),
+  HYPERCRAWL_PAGE_BUDGET_MS: v({ group: "crawl", schema: int(30_000, 0), default: "30000", description: "Overall time budget for one page across fetch, render and escalation, used when the caller sets no timeout. A page that has not answered by then ends with TIMEOUT. 0 means no page clock." }),
+  HYPERCRAWL_CHALLENGE_WAIT_MS: v({ group: "crawl", schema: int(8_000, 0), default: "8000", description: "Longest wait for a self-solving JS challenge (Cloudflare, AWS WAF) to clear before the page is reported blocked." }),
+  HYPERCRAWL_STATIC_BLOCK_WAIT_MS: v({ group: "crawl", schema: int(3_000, 0), default: "3000", description: "A block page that no JS challenge can clear (captcha gate, access-denied page) and that stops changing is given up on after this long." }),
+  HYPERCRAWL_FETCH_FIRST: v({ group: "crawl", schema: flag(true), default: "1", description: "hypercrawl_crawl and hypercrawl_acquire try a plain HTTP fetch first (acquire: hydration, structured data and verified text run on it) and render in a browser only when the fetched page is blocked, an app shell or too thin, or no cheap rung wins. Results say which path served them (_meta.via / served). 0 always renders. Skipped when an egress proxy is configured." }),
   HYPERCRAWL_CRAWL_DELAY_MS: v({ group: "crawl", schema: intOpt(0), default: "250 (serve), 0 (library)", description: "Minimum delay between requests to one host. 0 turns it off." }),
   HYPERCRAWL_CRAWL_JITTER_MS: v({ group: "crawl", schema: intOpt(0), default: "25% of the delay", description: "Random jitter added to the per-host delay." }),
-  HYPERCRAWL_DOCUMENTS: v({ group: "crawl", schema: flag(true), default: "1", description: "Fetch and extract PDF/DOCX/XLSX/PPTX URLs as markdown in crawl and acquire. 0 renders them like any page." }),
+  HYPERCRAWL_DOCUMENTS: v({ group: "crawl", schema: flag(true), default: "1", description: "Fetch and extract PDF/DOCX/XLSX/PPTX (and legacy DOC/XLS/PPT) URLs as markdown on every crawl path. 0 renders them like any page." }),
   HYPERCRAWL_DOC_MAX_BYTES: v({ group: "crawl", schema: int(26_214_400, 1), default: "26214400", description: "Largest document (bytes) downloaded and parsed." }),
   HYPERCRAWL_DOC_MAX_PAGES: v({ group: "crawl", schema: int(200, 1), default: "200", description: "Most PDF pages, slides or sheets extracted from one document." }),
   HYPERCRAWL_DOC_TIMEOUT_MS: v({ group: "crawl", schema: int(20_000, 1), default: "20000", description: "Parse time budget for one document; the PDF worker is terminated past it." }),
-  HYPERCRAWL_DOC_WORKER: v({ group: "crawl", schema: flag(true), default: "1", description: "Parse PDFs in a terminable worker thread. 0 parses in-process under a timeout." }),
+  HYPERCRAWL_DOC_WORKER: v({ group: "crawl", schema: flag(true), default: "1", description: "Parse PDF and Office documents in a terminable worker thread (memory cap, hard timeout). 0 parses in-process under a timeout." }),
+  HYPERCRAWL_DOC_OCR: v({ group: "crawl", schema: flag(false), default: "0", description: "OCR image-only (scanned) PDF pages with the optional tesseract.js package. Never downloads language data." }),
+  HYPERCRAWL_DOC_OCR_MAX_PAGES: v({ group: "crawl", schema: int(20, 1), default: "20", description: "Most scanned pages OCR'd per document." }),
+  HYPERCRAWL_DOC_OCR_LANG: v({ group: "crawl", schema: str(), default: "eng", description: "Tesseract language(s) for OCR, e.g. eng or eng+deu." }),
+  HYPERCRAWL_DOC_OCR_LANG_PATH: v({ group: "crawl", schema: str(), description: "Directory with <lang>.traineddata(.gz) for OCR. Defaults to the installed @tesseract.js-data/<lang> package." }),
 
   // ---- search
   HYPERCRAWL_SEARXNG_URL: v({ group: "search", schema: url(HTTP), description: "Base URL of your SearXNG instance." }),
@@ -394,6 +406,8 @@ export const ENV_VARS = {
   BENCH_PERF_ITERATIONS: v({ group: "bench", schema: int(30, 1), default: "30", description: "Iterations for the perf bench suite." }),
   BENCH_SCALE_SAMPLES: v({ group: "bench", schema: int(150, 1), default: "150", description: "Latency samples per measurement in the scale bench suite." }),
   BENCH_CORPUS_DIR: v({ group: "bench", schema: absPath(), description: "Directory holding the real-page corpus (manifest.json + raw/). Default bench/corpus." }),
+  BENCH_CAPTURE_PROXY: v({ group: "bench", schema: url(HTTP), secret: true, description: "Outbound HTTP(S) proxy for a second-vantage corpus capture (bench:capture --vantage <name>). Never used for the primary capture." }),
+  BENCH_SECOND_LABELS: v({ group: "bench", schema: absPath(), description: "Second labeller's label file for inter-labeller agreement (Cohen's kappa). Default <corpus>/labels-second.json." }),
 } satisfies Record<string, EnvVarSpec>;
 
 export type EnvVarName = keyof typeof ENV_VARS;

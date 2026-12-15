@@ -1,0 +1,12 @@
+{
+  "kind": "static",
+  "note": "Tiny page, no scripts",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 50,
+      "scripts": 0
+    }
+  ],
+  "requests": []
+}

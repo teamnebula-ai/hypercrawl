@@ -19,7 +19,7 @@ describe("hypercrawl_apply result payload", () => {
   it("returns the dry-run screenshot once, at the top level", async () => {
     const server = createServer({
       version: "test", tenantId: "t", registry: {} as never, fetchHtml: async () => "",
-      executeApplication: async () => ({ mode: "dry-run" as const, plan, screenshot: SHOT }),
+      executeApplication: async () => ({ mode: "dry-run" as const, plan, screenshot: SHOT, usdSpent: 0 }),
     });
     const client = new Client({ name: "t", version: "1" });
     const [ct, st] = InMemoryTransport.createLinkedPair();
@@ -42,6 +42,7 @@ describe("hypercrawl_apply result payload", () => {
       mode: "submitted" as const,
       plan,
       result: { finalUrl: "https://fixture.test/done", finalMarkdown: "ok", screenshot: "RESULT" },
+      usdSpent: 0,
     };
     expect(compactApplyResult(submitted)).toEqual(submitted);
   });

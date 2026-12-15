@@ -1035,6 +1035,29 @@ https://errors.edgesuite.net/18.753d117.1793694842.357da2ff`;
     expect(classifyCrawlBody(html)?.code).toBe("EMPTY");
   });
 
+  it("fetchCrawlHtml does not repeat a render that already spent its time (F2)", async () => {
+    const waits: Array<string | undefined> = [];
+    let t = 0;
+    await fetchCrawlHtml(async (_url, opts) => {
+      waits.push(opts?.waitUntil);
+      t += 12_000; // a challenge wait plus navigation: a second identical render will not fare better
+      return "<html><body><div id='__next'></div></body></html>";
+    }, "https://spa.test", { deadlineAt: 55_000, now: () => t });
+    expect(waits).toEqual([undefined]);
+  });
+
+  it("fetchCrawlHtml does not retry an empty body that is a bot-block page (F2)", async () => {
+    const waits: Array<string | undefined> = [];
+    const dataDome =
+      '<html><head><title>x</title></head><body><script>var dd={"cid":"x","host":"geo.captcha-delivery.com"}</script>' +
+      '<script src="https://ct.captcha-delivery.com/c.js"></script></body></html>';
+    await fetchCrawlHtml(async (_url, opts) => {
+      waits.push(opts?.waitUntil);
+      return dataDome;
+    }, "https://blocked.test", { deadlineAt: 55_000, now: () => 0 });
+    expect(waits).toEqual([undefined]);
+  });
+
   it("fetchCrawlHtml does not retry when waitUntil is explicit", async () => {
     const waits: Array<string | undefined> = [];
     const html = await fetchCrawlHtml(

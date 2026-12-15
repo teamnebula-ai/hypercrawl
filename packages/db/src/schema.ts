@@ -796,6 +796,26 @@ export const tenantRateBuckets = hypercrawlSchema.table("tenant_rate_buckets", {
   refilledAt: timestamp("refilled_at", { withTimezone: true }).notNull().defaultNow(),
 }, () => [tenantRowPolicy("hc_tenant_rate_buckets")]).enableRLS();
 
+/**
+ * One row per open browser context (rendered fetch, interactive session, agent,
+ * apply or account browser), shared by every replica so the per-tenant context
+ * quota holds across the fleet. A replica renews its rows while the context is
+ * open; a crashed replica's rows stop being renewed and stop counting once
+ * `expires_at` (database clock) passes.
+ */
+export const tenantBrowserContexts = hypercrawlSchema.table("tenant_browser_contexts", {
+  id: uuid("id").primaryKey(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  replica: text("replica").notNull(),
+  kind: text("kind").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_tenant_browser_contexts_live").on(table.tenantId, table.expiresAt),
+  check("tenant_browser_contexts_kind", sql`kind IN ('render', 'session', 'agent', 'apply', 'account')`),
+  tenantRowPolicy("hc_tenant_browser_contexts"),
+]).enableRLS();
+
 /** Synchronous (non-run) spend per tenant per UTC day, fed by the acquire metric. */
 export const tenantSpendDaily = hypercrawlSchema.table("tenant_spend_daily", {
   tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),

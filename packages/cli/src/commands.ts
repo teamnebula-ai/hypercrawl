@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, egressFetch, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
+import { isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, fetchRenderedHtml, fetchRenderedPages, getBackend, htmlToMarkdown, runExtractTool, sweepDomains, summarize, withDrivablePage, egressFetch, withDocumentRouting, fetchDocumentHtml, documentsEnabled, kindFromUrl, type DocumentFetcher, type BackendId, type CrawlAction, type PaginateOptions, type SweepFetch, type SweepResult, isMachineEndpoint } from "@hypercrawl/core";
 import { Registry, getSession } from "@hypercrawl/registry";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
 import { generateTemplate, resolveToolgenClient, type LlmClient } from "@hypercrawl/toolgen";
@@ -82,9 +82,14 @@ export async function crawlCmd(
     // Injectable for tests; default to the real Playwright-backed fetchers.
     fetchHtml?: typeof fetchRenderedHtml;
     fetchPages?: typeof fetchRenderedPages;
+    /** Document byte fetcher (tests); defaults to the egress-checked fetch. */
+    fetchDocument?: DocumentFetcher;
   } = {},
 ): Promise<string> {
-  const fetchHtml = opts.fetchHtml ?? fetchRenderedHtml;
+  // PDF / Office URLs are fetched and extracted to markdown instead of rendered, as
+  // on the MCP crawl and acquire paths (core/documents). HYPERCRAWL_DOCUMENTS=0 opts out.
+  const docOpts = { env, ...(opts.fetchDocument ? { fetchBytes: opts.fetchDocument } : {}) };
+  const fetchHtml = withDocumentRouting(opts.fetchHtml ?? fetchRenderedHtml, docOpts);
   const fetchPages = opts.fetchPages ?? fetchRenderedPages;
 
   // Seed the context with a stored authed session when one exists for the host.
@@ -101,6 +106,11 @@ export async function crawlCmd(
   const session = storageState ? { storageState } : {};
 
   if (opts.paginate) {
+    // A document has no next page: return it whole.
+    if (documentsEnabled(env) && kindFromUrl(url)) {
+      const doc = await fetchDocumentHtml(url, docOpts);
+      if (doc) return format === "html" ? doc : htmlToMarkdown(doc);
+    }
     const pages = await fetchPages(url, {
       waitUntil: opts.waitUntil,
       actions: opts.actions,
