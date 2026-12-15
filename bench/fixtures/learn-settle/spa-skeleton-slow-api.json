@@ -1,0 +1,29 @@
+{
+  "kind": "spa",
+  "note": "React skeleton (aria-busy) around header/footer text; a 3.8 s API call outlives the long-request window",
+  "dataUrl": "/api/search",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 1200,
+      "markers": [
+        "react"
+      ],
+      "busy": true
+    },
+    {
+      "at": 4150,
+      "textLength": 2500,
+      "markers": [
+        "react"
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "at": 300,
+      "url": "/api/search",
+      "duration": 3800
+    }
+  ]
+}

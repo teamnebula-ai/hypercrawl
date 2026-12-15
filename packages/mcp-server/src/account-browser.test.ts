@@ -34,7 +34,7 @@ describe("withAccountBrowser", () => {
     const { deps, close } = setup();
     const out = await withAccountBrowser(deps, "A", "acc-1", async () => "read", () => "ok");
     expect(out).toEqual({ ok: true, value: "read" });
-    expect(deps.open).toHaveBeenCalledWith({ proxy: ACCOUNT.proxyUrl, storageState: SESSION });
+    expect(deps.open).toHaveBeenCalledWith({ proxy: ACCOUNT.proxyUrl, storageState: SESSION, identity: expect.objectContaining({ id: `A:instagram:${ACCOUNT.label}` }) });
     expect(deps.store.markVerified).toHaveBeenCalledWith("A", "acc-1", expect.objectContaining({ ok: true, platformUserId: "77" }));
     expect(close).toHaveBeenCalled();
   });

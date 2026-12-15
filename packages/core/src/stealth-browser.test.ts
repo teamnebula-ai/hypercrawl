@@ -23,6 +23,7 @@ import { closeBrowserPools, PlaywrightBackend } from "./backend/playwright.js";
 import { PuppeteerBackend } from "./backend/puppeteer.js";
 import { buildContextOptions } from "./browser.js";
 import { installEgressRouteGuard } from "./egress.js";
+import { acceptLanguageFor } from "./identity.js";
 import {
   applyStealth,
   applyStealthIdentity,
@@ -80,6 +81,7 @@ interface InPage {
   uadPlatform: string;
   high: { fullVersionList: Array<{ brand: string; version: string }>; uaFullVersion: string; architecture: string; platformVersion: string };
   webgl: { vendor: string; renderer: string } | null;
+  langs: string[];
 }
 
 const PROBE = `(async () => {
@@ -88,9 +90,11 @@ const PROBE = `(async () => {
   let webgl = null;
   try {
     const gl = document.createElement('canvas').getContext('webgl');
-    if (gl) webgl = { vendor: gl.getParameter(37445), renderer: gl.getParameter(37446) };
+    // Unmasked vendor/renderer need the debug extension in a real browser (the legacy
+    // getParameter spoof answered without it).
+    if (gl && gl.getExtension('WEBGL_debug_renderer_info')) webgl = { vendor: gl.getParameter(37445), renderer: gl.getParameter(37446) };
   } catch (e) {}
-  return { ua: navigator.userAgent, platform: navigator.platform, brands: uad.brands, uadPlatform: uad.platform, high, webgl };
+  return { ua: navigator.userAgent, platform: navigator.platform, brands: uad.brands, uadPlatform: uad.platform, high, webgl, langs: Array.from(navigator.languages) };
 })()`;
 
 /** The shared coherence assertions, given the version the running browser reports. */
@@ -114,11 +118,15 @@ function assertCoherent(fullVersion: string, probe: InPage, paths: string[]): vo
     if (/Direct3D|D3D11/.test(probe.webgl.renderer)) expect(os).toBe("Windows");
     expect(probe.webgl.vendor).toMatch(/^Google Inc\. \(/);
   }
+  // navigator.languages is a bare language list; the header is the same list with
+  // Chrome's q-values. (q-values passed into the CDP override leak into navigator.languages.)
+  expect(probe.langs.join(",")).not.toMatch(/;q=/);
   for (const path of paths) {
     const req = seen.find((s) => s.path === path);
     expect(req, `request ${path} seen`).toBeDefined();
     const h = req!.headers;
     expect(h["user-agent"], path).toBe(probe.ua);
+    if (path === "/page") expect(h["accept-language"], path).toBe(acceptLanguageFor(probe.langs));
     expect(h["sec-ch-ua"], path).toBe(formatBrandHeader(expected.brands));
     expect(h["sec-ch-ua-mobile"], path).toBe("?0");
     expect(h["sec-ch-ua-platform"], path).toBe(`"${os}"`);

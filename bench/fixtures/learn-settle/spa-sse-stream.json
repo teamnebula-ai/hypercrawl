@@ -1,0 +1,34 @@
+{
+  "kind": "spa",
+  "note": "React shell with an EventSource stream open from load; data at 600 ms",
+  "dataUrl": "/api/inbox",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 10,
+      "markers": [
+        "react"
+      ]
+    },
+    {
+      "at": 1850,
+      "textLength": 2500,
+      "markers": [
+        "react"
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "at": 0,
+      "url": "/stream",
+      "type": "eventsource",
+      "duration": null
+    },
+    {
+      "at": 600,
+      "url": "/api/inbox",
+      "duration": 1200
+    }
+  ]
+}

@@ -22,6 +22,12 @@ export interface GateSpec {
    * with a note instead of failing on a missing metric.
    */
   whenPresent?: { sameKey: string };
+  /**
+   * Only gate when this flag metric is 1 in BOTH runs (e.g. `extraction.toolgenRan`:
+   * LLM extraction is "not measured" without a provider key, and an unmeasured run
+   * must neither fail nor be compared).
+   */
+  measuredFlag?: string;
 }
 
 const EPS = 1e-9;
@@ -44,6 +50,9 @@ export const GATED: GateSpec[] = [
   { suite: "data-intent", key: "verdictCorrectRate", better: "higher", tol: EPS },
   { suite: "data-intent", key: "irrelevantSuccess", better: "lower", tol: 0 },
   { suite: "data-intent", key: "errors", better: "lower", tol: 0 },
+  // embedded-JSON real-page slice (Phase 4 R1): never lose a shape, never accept irrelevant JSON
+  { suite: "data-intent", key: "embeddedJson.verdictCorrectRate", better: "higher", tol: EPS },
+  { suite: "data-intent", key: "embeddedJson.irrelevantSuccess", better: "lower", tol: 0 },
   // extraction heal: never more confident garbage, and correct - wrong may not drop.
   // (Abstaining instead of a lucky guess is allowed; losing real recall is not free.)
   { suite: "extraction-heal", key: "wrong", better: "lower", tol: 0 },
@@ -67,16 +76,27 @@ export const GATED: GateSpec[] = [
   { suite: "learning", key: "staleWrongNoNeedle", better: "lower", tol: 0 },
   { suite: "learning", key: "staleRecovered", better: "higher", tol: 0 },
   { suite: "learning", key: "errors", better: "lower", tol: 0 },
+  // learn settle (Phase 4 R3): late SPA endpoints are recorded, static pages are not held.
+  // Deterministic (virtual clock): the rate may not drop, the static wait may grow ≤ 100 ms.
+  { suite: "learn-settle", key: "spaLearnedRate", better: "higher", tol: EPS },
+  { suite: "learn-settle", key: "staticAddedWait.p95Ms", better: "lower", tol: 100 },
+  { suite: "learn-settle", key: "targetsMet", better: "higher", tol: 0 },
+  { suite: "learn-settle", key: "errors", better: "lower", tol: 0 },
   // live real-page corpus: gated only when the corpus is present, BENCH_LIVE=1 and the
   // baseline was written over the same corpus (same page count). Never in CI.
   ...(["block.accuracy", "block.recall"] as const).map((key): GateSpec => ({ suite: "live", key, better: "higher", tol: EPS, whenPresent: { sameKey: "corpus.pages" } })),
   { suite: "live", key: "block.fpr", better: "lower", tol: EPS, whenPresent: { sameKey: "corpus.pages" } },
   { suite: "live", key: "dataIntent.irrelevantSuccess", better: "lower", tol: 0, whenPresent: { sameKey: "corpus.pages" } },
   { suite: "live", key: "dataIntent.verdictCorrectRate", better: "higher", tol: EPS, whenPresent: { sameKey: "corpus.pages" } },
+  // LLM extraction on the live corpus: only when both runs measured it (a provider key was set);
+  // model output is not deterministic, so a small drop is tolerated.
+  { suite: "live", key: "extraction.toolgen.accuracy", better: "higher", tol: 0.05, whenPresent: { sameKey: "corpus.pages" }, measuredFlag: "extraction.toolgenRan" },
   // scale (Phase 3 Q1): quota limits hold under concurrency; a session continues on a
   // second instance; routing overhead only fails on gross regressions.
   { suite: "scale", key: "quotaCorrect", better: "higher", tol: 0 },
   { suite: "scale", key: "sessionContinues", better: "higher", tol: 0 },
+  // R5: the context limit holds across two replicas for every browser kind; crashes free slots.
+  { suite: "scale", key: "replicaContextsCorrect", better: "higher", tol: 0 },
   { suite: "scale", key: "routingAdded.p50Ms", better: "lower", ratio: 10, floorMs: 5 },
   { suite: "scale", key: "quotaAdmit.p50Ms", better: "lower", ratio: 10, floorMs: 1 },
   // documents (Q4): deterministic extraction; the aria ratio is a ceiling, not a trend
@@ -85,6 +105,14 @@ export const GATED: GateSpec[] = [
     (key): GateSpec => ({ suite: "documents", key, better: "higher", tol: EPS }),
   ),
   { suite: "documents", key: "ariaTokenRatio", better: "lower", tol: 0.02 },
+  // documents (Phase 4 R7): legacy formats join recallMin; OCR is gated only where
+  // tesseract.js + language data are installed in both runs (ocr.available equal).
+  ...["xlsxDatesCorrect", "zip64Ok", "officeWorker", "proxyFollowed", "ocr.offByDefault"].map(
+    (key): GateSpec => ({ suite: "documents", key, better: "higher", tol: EPS }),
+  ),
+  ...["ocr.recall", "ocr.scannedKept"].map(
+    (key): GateSpec => ({ suite: "documents", key, better: "higher", tol: EPS, whenPresent: { sameKey: "ocr.available" } }),
+  ),
   { suite: "documents", key: "errors", better: "lower", tol: 0 },
   // perf (gross regressions only)
   ...["htmlToMarkdown", "extractEmbeddedData", "looksBlocked", "runExtractTool"].map(
@@ -129,6 +157,14 @@ export function evaluateGate(
       }
       if (bs!.metrics[g.whenPresent.sameKey] !== cs!.metrics[g.whenPresent.sameKey]) {
         out.push({ suite: g.suite, key: g.key, baseline: b, current: c, ok: true, why: `not gated (${g.whenPresent.sameKey} differs: different corpus)` });
+        continue;
+      }
+    }
+    if (g.measuredFlag) {
+      const bm = baseline[g.suite]?.metrics[g.measuredFlag];
+      const cm = current[g.suite]?.metrics[g.measuredFlag];
+      if (bm !== 1 || cm !== 1) {
+        out.push({ suite: g.suite, key: g.key, baseline: b, current: c, ok: true, why: `not gated (not measured in ${cm !== 1 ? "the current run" : "the baseline"})` });
         continue;
       }
     }

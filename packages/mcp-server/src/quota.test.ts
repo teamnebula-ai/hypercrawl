@@ -1,12 +1,17 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { hasContainerRuntime, startRegistryTestDb, stopRegistryTestDb, type RegistryTestEnv } from "../../registry/src/test-helpers.js";
 import { BrowserSessionStore } from "./browser-sessions.js";
 import { handleRest } from "./rest-facade.js";
+import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
+import { BROWSER_KINDS, setBrowserContextGate, type BrowserKind } from "./browser-gate.js";
+import { createServer, type ServerDeps } from "./index.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   MemoryQuotaBackend, PostgresQuotaBackend, QuotaExceededError, TenantQuotas, admitMcp, admitRest,
-  isQuotaExceeded, limitBrowserSessions, loadQuotaConfig, quotaGatedTransport, type QuotaLimits,
+  installBrowserContextQuota, isQuotaExceeded, limitBrowserSessions, loadQuotaConfig, quotaGatedTransport, type QuotaLimits,
 } from "./quota.js";
 
 const limits = (l: Partial<QuotaLimits>): QuotaLimits => ({ requestsPerMinute: 0, burst: 0, maxBrowserContexts: 0, usdPerDay: 0, ...l });
@@ -22,6 +27,8 @@ describe("loadQuotaConfig", () => {
     expect(c.defaults).toEqual({ requestsPerMinute: 120, burst: 0, maxBrowserContexts: 3, usdPerDay: 2.5 });
     expect(c.overrides).toEqual({ acme: { requestsPerMinute: 600, usdPerDay: 25 } });
     expect(loadQuotaConfig({}).defaults).toEqual(limits({}));
+    expect(loadQuotaConfig({}).contextLeaseMs).toBe(60_000);
+    expect(loadQuotaConfig({ HYPERCRAWL_QUOTA_CONTEXT_LEASE_MS: "15000" }).contextLeaseMs).toBe(15_000);
     expect(() => loadQuotaConfig({ HYPERCRAWL_QUOTA_OVERRIDES: "[1]" })).toThrow(/JSON object/);
   });
 });
@@ -97,7 +104,7 @@ describe("browser contexts", () => {
     setTimeout(r1, 20);
     expect(await waiting).toBe("rendered");
     r2(); r2();                                     // idempotent release
-    expect(q.activeContexts("t")).toBe(0);
+    expect(await q.activeContexts("t")).toBe(0);
   });
 
   it("times out a queued render with a quota error", async () => {
@@ -117,17 +124,108 @@ describe("browser contexts", () => {
     limitBrowserSessions(store, q);
     const opens = await Promise.allSettled(Array.from({ length: 20 }, () => store.open({}, "t")));
     expect(opens.filter((o) => o.status === "fulfilled")).toHaveLength(3);
-    expect(q.activeContexts("t")).toBe(3);
+    expect(await q.activeContexts("t")).toBe(3);
     const [first] = store.list("t");
     await store.close(first!.id, "t");
-    expect(q.activeContexts("t")).toBe(2);
+    expect(await q.activeContexts("t")).toBe(2);
     t = 1000;
     await store.sweep();
-    expect(q.activeContexts("t")).toBe(0);
+    expect(await q.activeContexts("t")).toBe(0);
     // Other tenants are unaffected.
     await store.open({}, "u");
-    expect(q.activeContexts("u")).toBe(1);
+    expect(await q.activeContexts("u")).toBe(1);
     await store.closeAll();
+  });
+  it("a context lease expires when its holder stops renewing (crashed replica)", async () => {
+    let t = 0;
+    const backend = new MemoryQuotaBackend(() => t);
+    const crashed = new TenantQuotas({ backend, now: () => t, defaults: limits({ maxBrowserContexts: 1 }), contextLeaseMs: 1_000 });
+    const other = new TenantQuotas({ backend, now: () => t, defaults: limits({ maxBrowserContexts: 1 }), contextLeaseMs: 1_000 });
+    await crashed.acquireContext("t", { kind: "agent" });
+    crashed.dispose({ release: false });
+    await expect(other.acquireContext("t")).rejects.toMatchObject({ kind: "browser_contexts" });
+    t = 1_001;
+    const release = await other.acquireContext("t", { kind: "apply" });
+    expect(await other.activeContexts("t")).toBe(1);
+    release();
+    await new Promise((r) => setImmediate(r));
+    expect(await other.activeContexts("t")).toBe(0);
+  });
+});
+
+describe("browser contexts cover every kind of browser", () => {
+  afterEach(() => setBrowserContextGate(undefined));
+
+  it("knows every browser kind the server opens", () => {
+    expect([...BROWSER_KINDS].sort()).toEqual(["account", "agent", "apply", "render", "session"]);
+  });
+
+  async function connect(deps: Partial<ServerDeps>): Promise<Client> {
+    const server = createServer({ version: "test", tenantId: "t", registry: {} as never, fetchHtml: async () => "", ...deps } as ServerDeps);
+    const client = new Client({ name: "t", version: "1" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    return client;
+  }
+  const agentResult = { data: null, transcript: [], finalUrl: "", finalMarkdown: "", stoppedReason: "finished", steps: 1, usdSpent: 0 };
+  const applyResult = { mode: "dry-run", plan: { url: "https://x.test/", filledFields: [], unmatchedProfileKeys: [], submitTarget: {}, screenshot: "" }, screenshot: "" };
+
+  it("agent and apply runs (both drivers) and account browsers each hold a context while open", async () => {
+    const seen: Array<{ kind: BrowserKind; tenantId: string; open: number }> = [];
+    let open = 0;
+    setBrowserContextGate(async (kind, tenantId) => {
+      open++;
+      seen.push({ kind, tenantId, open });
+      return () => { open--; };
+    });
+    let insideAgent = -1;
+    let insideApply = -1;
+    let insideVision = -1;
+    const client = await connect({
+      runAgent: async () => { insideAgent = open; return agentResult as never; },
+      runVisionLoop: async () => { insideVision = open; return { stoppedReason: "end_turn", steps: 1, usdSpent: 0, finalUrl: "", finalText: "", transcript: [] } as never; },
+      executeApplication: async () => { insideApply = open; return applyResult as never; },
+    });
+    await client.callTool({ name: "hypercrawl_agent", arguments: { url: "https://x.test/", goal: "g" } });
+    await client.callTool({ name: "hypercrawl_agent", arguments: { url: "https://x.test/", goal: "g", driver: "vision" } });
+    await client.callTool({ name: "hypercrawl_apply", arguments: { url: "https://x.test/", profile: { fields: { name: "Ada" } } } });
+    expect([insideAgent, insideVision, insideApply]).toEqual([1, 1, 1]);
+    expect(open).toBe(0);
+
+    const page = { url: () => "https://www.instagram.com/", content: async () => "<main>feed</main>" };
+    const deps: AccountBrowserDeps = {
+      store: {
+        get: async () => ({ id: "acc-1", platform: "instagram", label: "l", externalOrgId: "o", health: "healthy", proxyUrl: "http://p:1" }) as never,
+        getSession: async () => ({ cookies: [{ name: "sessionid", value: "s" }], origins: [] }) as never,
+        markVerified: vi.fn(async () => {}), markLoginRequired: vi.fn(async () => {}), refreshSession: vi.fn(async () => 1),
+      },
+      lock: async (_k, fn) => ({ busy: false, value: await fn() }),
+      open: vi.fn(async () => ({ page, close: async () => {}, cookies: async () => [] as never })),
+      now: () => 1_000,
+    };
+    let insideAccount = -1;
+    await withAccountBrowser(deps, "acct-tenant", "acc-1", async () => { insideAccount = open; return 1; }, () => "ok");
+    expect(insideAccount).toBe(1);
+    expect(open).toBe(0);
+    expect(seen.map((s) => s.kind)).toEqual(["agent", "agent", "apply", "account"]);
+    expect(seen.map((s) => s.tenantId)).toEqual(["t", "t", "t", "acct-tenant"]);
+  });
+
+  it("the tenant's context limit refuses an agent run while its other browsers are open", async () => {
+    const q = new TenantQuotas({ defaults: limits({ maxBrowserContexts: 1 }), contextWaitMs: 20 });
+    installBrowserContextQuota(q);
+    const held = await q.acquireContext("t", { kind: "session" });
+    const runAgent = vi.fn(async () => agentResult as never);
+    const client = await connect({ runAgent });
+    const res = await client.callTool({ name: "hypercrawl_agent", arguments: { url: "https://x.test/", goal: "g" } });
+    expect(res.isError).toBe(true);
+    expect(JSON.stringify(res.content)).toContain("quota_exceeded");
+    expect(runAgent).not.toHaveBeenCalled();
+    held();
+    const ok = await client.callTool({ name: "hypercrawl_agent", arguments: { url: "https://x.test/", goal: "g" } });
+    expect(ok.isError).toBeFalsy();
+    expect(runAgent).toHaveBeenCalledTimes(1);
+    expect(await q.activeContexts("t")).toBe(0);
   });
 });
 
@@ -146,6 +244,27 @@ describe("admission per surface", () => {
     const held = await q.acquireContext("t");
     expect((await admitMcp(q, "t", body("hypercrawl_browser", { action: "open" })))?.kind).toBe("browser_contexts");
     expect(await admitMcp(q, "t", body("hypercrawl_browser", { action: "list" }))).toBeNull();
+    held();
+  });
+
+  it("MCP: verbs are admitted by the tool they route to", async () => {
+    const q = new TenantQuotas({ defaults: limits({ usdPerDay: 0.1, maxBrowserContexts: 1 }) });
+    await q.recordSpend("t", 0.1);
+    for (const [name, args] of [
+      ["hypercrawl_read", { url: "https://x.test" }],
+      ["hypercrawl_act", { action: "agent", url: "https://x.test", goal: "g" }],
+      ["hypercrawl_act", { action: "apply", url: "https://x.test", profile: { fields: {} } }],
+      ["hypercrawl_data", { action: "acquire", url: "https://x.test" }],
+      ["hypercrawl_find", { action: "platform", platform: "reddit", query: "x" }],
+    ] as const) {
+      expect({ name, args, kind: (await admitMcp(q, "t", body(name, args)))?.kind }).toEqual({ name, args, kind: "usd_per_day" });
+    }
+    expect(await admitMcp(q, "t", body("hypercrawl_status", {}))).toBeNull();
+    expect(await admitMcp(q, "t", body("hypercrawl_session", { action: "list" }))).toBeNull();
+    const fresh = new TenantQuotas({ defaults: limits({ maxBrowserContexts: 1 }) });
+    const held = await fresh.acquireContext("t");
+    expect((await admitMcp(fresh, "t", body("hypercrawl_session", { action: "open", url: "https://x.test" })))?.kind).toBe("browser_contexts");
+    expect(await admitMcp(fresh, "t", body("hypercrawl_session", { action: "close", sessionId: "s" }))).toBeNull();
     held();
   });
 
@@ -225,5 +344,63 @@ describe.skipIf(!RUN_PG)("Postgres quota store (shared across replicas)", () => 
     const q = new TenantQuotas({ backend: new PostgresQuotaBackend(), defaults: limits({ requestsPerMinute: 100, maxBrowserContexts: 4 }) });
     expect(await q.limitsFor("other")).toEqual({ requestsPerMinute: 2, burst: 0, maxBrowserContexts: 4, usdPerDay: 5 });
     expect((await q.limitsFor("acme")).requestsPerMinute).toBe(100);
+  });
+  it("two replicas share one browser-context limit", async () => {
+    const a = new TenantQuotas({ backend: new PostgresQuotaBackend(), defaults: limits({ maxBrowserContexts: 3 }) });
+    const b = new TenantQuotas({ backend: new PostgresQuotaBackend(), defaults: limits({ maxBrowserContexts: 3 }) });
+    const ra1 = await a.acquireContext("acme", { kind: "render" });
+    await a.acquireContext("acme", { kind: "agent" });
+    await b.acquireContext("acme", { kind: "account" });
+    await expect(b.acquireContext("acme", { kind: "apply" })).rejects.toMatchObject({ kind: "browser_contexts" });
+    await expect(a.acquireContext("acme")).rejects.toMatchObject({ kind: "browser_contexts" });
+    expect(await a.activeContexts("acme")).toBe(3);
+    expect(await b.activeContexts("acme")).toBe(3);
+    expect((await b.contextsFull("acme"))?.kind).toBe("browser_contexts");
+    // Another tenant has its own limit.
+    expect(await b.activeContexts("other")).toBe(0);
+    await b.acquireContext("other");
+    ra1();
+    await vi.waitFor(async () => expect(await b.activeContexts("acme")).toBe(2));
+    await b.acquireContext("acme", { kind: "apply" });
+    const kinds = await env!.admin.query("SELECT kind FROM hypercrawl.tenant_browser_contexts WHERE tenant_id = 'acme' ORDER BY kind");
+    expect(kinds.rows.map((r) => r.kind)).toEqual(["account", "agent", "apply"]);
+    a.dispose(); b.dispose();
+    await vi.waitFor(async () => expect(await b.activeContexts("acme")).toBe(0));
+  });
+
+  it("concurrent acquires on two replicas never exceed the shared limit", async () => {
+    const a = new TenantQuotas({ backend: new PostgresQuotaBackend(), defaults: limits({ maxBrowserContexts: 3 }) });
+    const b = new TenantQuotas({ backend: new PostgresQuotaBackend(), defaults: limits({ maxBrowserContexts: 3 }) });
+    const got = await Promise.allSettled(Array.from({ length: 20 }, (_, i) => (i % 2 ? a : b).acquireContext("acme", { kind: "render" })));
+    expect(got.filter((g) => g.status === "fulfilled")).toHaveLength(3);
+    expect(await a.activeContexts("acme")).toBe(3);
+    a.dispose(); b.dispose();
+    await vi.waitFor(async () => expect(await a.activeContexts("acme")).toBe(0));
+  });
+
+  it("a waiting acquire on one replica gets the slot another replica frees", async () => {
+    const a = new TenantQuotas({ backend: new PostgresQuotaBackend(), defaults: limits({ maxBrowserContexts: 1 }) });
+    const b = new TenantQuotas({ backend: new PostgresQuotaBackend(), defaults: limits({ maxBrowserContexts: 1 }), contextWaitMs: 5_000 });
+    const held = await a.acquireContext("acme", { kind: "session" });
+    const waiting = b.withContext("acme", async () => "rendered");
+    setTimeout(held, 200);
+    expect(await waiting).toBe("rendered");
+    a.dispose(); b.dispose();
+  });
+
+  it("a crashed replica's contexts are reclaimed after the lease TTL; a live one keeps renewing", async () => {
+    const lease = { contextLeaseMs: 400 };
+    const crashed = new TenantQuotas({ backend: new PostgresQuotaBackend(), defaults: limits({ maxBrowserContexts: 2 }), ...lease });
+    const live = new TenantQuotas({ backend: new PostgresQuotaBackend(), defaults: limits({ maxBrowserContexts: 2 }), ...lease });
+    await crashed.acquireContext("acme", { kind: "agent" });
+    await live.acquireContext("acme", { kind: "render" });
+    crashed.dispose({ release: false });           // process gone: no release, no renewal
+    await expect(live.acquireContext("acme")).rejects.toMatchObject({ kind: "browser_contexts" });
+    await new Promise((r) => setTimeout(r, 1_000));  // 2.5 lease lengths
+    // The crashed replica's slot is free again; the live replica's renewed lease still counts.
+    expect(await live.activeContexts("acme")).toBe(1);
+    await live.acquireContext("acme", { kind: "apply" });
+    await expect(live.acquireContext("acme")).rejects.toMatchObject({ kind: "browser_contexts" });
+    live.dispose();
   });
 });

@@ -3,7 +3,7 @@ export const SHIM = "https://synthetic-shim.invalid";
 export const TOKEN = "fixture";
 export const visionResult = { stoppedReason: "end_turn" as const, steps: 1, usdSpent: 0,
   finalUrl: URL, finalText: "fixture data", transcript: [] };
-export const ENV_KEYS = ["HYPERCRAWL_VISION_PROVIDER", "HYPERCRAWL_VISION_CLI_MODEL",
+export const ENV_KEYS = ["HYPERCRAWL_LLM", "HYPERCRAWL_VISION_PROVIDER", "HYPERCRAWL_VISION_CLI_MODEL",
   "HYPERCRAWL_LLM_PROVIDER", "HERMES_LLM_URL", "HERMES_LLM_TOKEN", "HERMES_LLM_MODEL",
   "ANTHROPIC_API_KEY", "DATABASE_URL", "APP_DATABASE_URL", "HYPERCRAWL_NATIVE_PROXY",
   "HYPERCRAWL_PROXY", "HYPERCRAWL_PROXIES", "HYPERCRAWL_PROXY_TEMPLATE",

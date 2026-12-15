@@ -17,6 +17,7 @@ import * as path from "node:path";
 import type { BenchResults, SuiteResult } from "../lib/types.js";
 import { BENCH_DIR, listDir, readJson } from "../lib/util.js";
 import { CATEGORIES, loadManifest, type CorpusManifest } from "../live/corpus.js";
+import { interpretKappa } from "../live/agreement.js";
 
 const ROOT = path.resolve(BENCH_DIR, "..");
 
@@ -80,6 +81,8 @@ export function buildSections(results: Loaded[], manifest: CorpusManifest | null
   const sections: Section[] = [];
   const fixture = [...results].reverse().find((l) => ran(l.r.suites["block-detection"]));
   const live = [...results].reverse().find((l) => ran(l.r.suites.live));
+  const smoke = [...results].reverse().find((l) => ran(l.r.suites["live-smoke"]));
+  const notMeasured = live?.r.suites.live?.notMeasured ?? {};
 
   // ---- headline
   const head: Section = { title: "Headline", paras: [], tables: [] };
@@ -90,7 +93,7 @@ export function buildSections(results: Loaded[], manifest: CorpusManifest | null
       `recall ${fmt(lm["block.recall"], true)}, false-positive rate ${fmt(lm["block.fpr"], true)}; ` +
       `data-intent verdicts correct ${fmt(lm["dataIntent.verdictCorrectRate"], true)} of ${lm["dataIntent.n"]}; ` +
       `LLM-free field recall from the cheap data rung ${fmt(lm["extraction.cheapRungFieldRecall"], true)} of ${lm["extraction.fields"]} gold fields` +
-      (lm["extraction.toolgenRan"] ? `; toolgen extraction accuracy ${fmt(lm["extraction.toolgen.accuracy"], true)}.` : "; toolgen extraction not run (no LLM configured)."),
+      (lm["extraction.toolgenRan"] ? `; toolgen extraction accuracy ${fmt(lm["extraction.toolgen.accuracy"], true)}.` : "; toolgen (LLM) extraction not measured (no LLM provider configured for this run)."),
     );
   } else {
     head.paras.push("No live corpus run found in bench/results/ (run `BENCH_LIVE=1 npm run bench -- --suite live` with the corpus captured).");
@@ -167,7 +170,7 @@ export function buildSections(results: Loaded[], manifest: CorpusManifest | null
     if (lm["extraction.toolgenRan"]) {
       ex.push(["toolgen + extract: correct", lm["extraction.toolgen.correct"]!], ["toolgen + extract: wrong", lm["extraction.toolgen.wrong"]!], ["toolgen + extract: abstained", lm["extraction.toolgen.abstained"]!], ["toolgen accuracy", fmt(lm["extraction.toolgen.accuracy"], true)]);
     } else {
-      ex.push(["toolgen + extract", "skipped: no LLM configured for this run"]);
+      ex.push(["toolgen + extract (LLM)", notMeasured["extraction.toolgen"] ?? "not measured: no LLM provider configured for this run"]);
     }
     sec.tables.push({ head: ["extraction", "value"], rows: ex });
     const misses = (live.r.suites.live!.cases ?? []).filter((c) => c.goldBlocked !== c.predBlocked);
@@ -176,6 +179,48 @@ export function buildSections(results: Loaded[], manifest: CorpusManifest | null
       sec.paras.push("Block-detection disagreements with gold (by corpus id and host; no page content):");
     }
     sections.push(sec);
+
+    // ---- second vantages
+    const names = [...new Set(Object.keys(lm).map((k) => k.match(/^vantage\.([\w-]+)\.block\.n$/)?.[1]).filter((x): x is string => Boolean(x)))].sort();
+    if (names.length > 0) {
+      const vrows: Row[] = names.map((v) => {
+        const k = (s: string): number | undefined => lm[`vantage.${v}.${s}`];
+        return [v, k("block.n") ?? 0, fmt(k("block.accuracy"), true), fmt(k("block.recall"), true), fmt(k("block.fpr"), true), k("paired") ?? 0, k("servedDisagreement") ?? 0, fmt(k("servedDisagreementRate"), true), k("predDisagreement") ?? 0];
+      });
+      sections.push({
+        title: "Vantage comparison",
+        paras: [
+          "The same URLs re-captured from a second vantage (a browser-like user agent and/or an outbound proxy; `npm run bench:capture -- --from-manifest --vantage <name>`). " +
+          "Served disagreement: pages where the site served a block to one vantage and not the other (by the labeller's rules on each snapshot, or a manual label). " +
+          "Detector disagreement: pages where `looksBlocked` gave different verdicts on the two snapshots.",
+        ],
+        tables: [{ head: ["vantage", "pages", "block accuracy", "recall", "FPR", "paired with primary", "served disagreement", "served disagreement rate", "detector disagreement"], rows: vrows }],
+      });
+    }
+
+    // ---- inter-labeller agreement
+    const ag: Section = { title: "Inter-labeller agreement", paras: [], tables: [] };
+    if (lm["agreement.block.n"] !== undefined) {
+      const row = (name: string, k: string): Row => {
+        const kappa = lm[`agreement.${k}.kappa`];
+        return [name, lm[`agreement.${k}.n`] ?? 0, fmt(lm[`agreement.${k}.observed`], true), kappa === undefined ? "undefined" : fmt(kappa), kappa === undefined ? "—" : interpretKappa(kappa)];
+      };
+      ag.paras.push(`A second labeller labelled a stratified random sample with the first labeller's answers hidden (${lm["agreement.overlap"] ?? 0} overlapping pages, ${lm["agreement.unanswered"] ?? 0} unanswered). Cohen's kappa, Landis & Koch interpretation.`);
+      ag.tables.push({ head: ["label", "pages", "observed agreement", "Cohen's kappa", "interpretation"], rows: [row("blocked", "block"), row("data intent (needle in machine-readable data)", "dataIntent")] });
+    } else {
+      ag.paras.push(notMeasured.agreement ?? "not measured: no second label file.");
+    }
+    sections.push(ag);
+  }
+
+  // ---- live smoke
+  if (smoke) {
+    const sm = smoke.r.suites["live-smoke"]!.metrics;
+    sections.push({
+      title: `Live smoke (\`${smoke.r.label}\`, ${smoke.r.generatedAt.slice(0, 10)})`,
+      paras: ["Real network, a handful of public URLs fetched with plain HTTP and the honest bench user agent. A smoke check, not a benchmark."],
+      tables: [{ head: ["metric", "value"], rows: [["URLs", sm.urls ?? 0], ["served normally", fmt(sm.okRate, true)], ["blocked", sm.blocked ?? 0], ["data rung succeeded", sm.dataSuccess ?? 0], ["mean wall time (ms)", fmt(sm.meanWallMs)]] }],
+    });
   }
 
   // ---- fixtures

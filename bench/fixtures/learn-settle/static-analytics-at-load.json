@@ -1,0 +1,18 @@
+{
+  "kind": "static",
+  "note": "Blog whose analytics fetch is still in flight at load",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 3000,
+      "scripts": 2
+    }
+  ],
+  "requests": [
+    {
+      "at": 0,
+      "url": "/collect",
+      "duration": 120
+    }
+  ]
+}

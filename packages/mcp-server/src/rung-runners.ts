@@ -39,7 +39,15 @@ export function normalizeWaterfall(
     records = relevanceDisabled(env) ? r.embedded : selectRelevantRecords(r.embedded);
   }
   const data = r.data ?? (records && records.length > 0 ? records : undefined);
-  return { via: r.source, data, markdown: r.markdown, costUsd: 0, slotSeconds: 0 };
+  return {
+    via: r.source,
+    data,
+    markdown: r.markdown,
+    ...(r.confidence !== undefined ? { confidence: r.confidence } : {}),
+    ...(r.served ? { served: r.served } : {}),
+    costUsd: 0,
+    slotSeconds: 0,
+  };
 }
 
 /** Map runExtractTool's result (rung 2) into a RungResult. */

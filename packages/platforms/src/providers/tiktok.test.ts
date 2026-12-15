@@ -6,7 +6,7 @@ import {
   extractSecUid,
   tiktokProvider,
 } from "./tiktok.js";
-import { checkProviderShape, checkResultShape } from "../conformance.js";
+import { checkProviderShape, checkResultShape } from "../test-helpers/conformance.js";
 import type { PlatformContext } from "../types.js";
 
 const ITEM_LIST = {

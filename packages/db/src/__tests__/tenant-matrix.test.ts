@@ -34,6 +34,7 @@ const FIXTURES: Record<string, Fixture> = {
   crawl_snapshots: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.crawl_snapshots(tenant_id, stream_key, intent, seed_url, hashes) VALUES ($1, $2, 'markdown', 'https://x.test', '{}')" },
   platform_accounts: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.platform_accounts(tenant_id, platform, label, storage_state_encrypted) VALUES ($1, 'instagram', $2, '\\x00')" },
   instagram_action_receipts: { owner: "tenant_id", insert: `INSERT INTO hypercrawl.instagram_action_receipts(tenant_id, account_id, idempotency_key, request_hash, action, target) VALUES ($1, ${P("platform_accounts")}, $2, 'h', 'like', 't')` },
+  script_action_receipts: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.script_action_receipts(tenant_id, idempotency_key, script_id, script_version) VALUES ($1, $2, 's', 1)" },
   account_leases: { owner: "tenant_id", insert: `INSERT INTO hypercrawl.account_leases(account_id, tenant_id, purpose) VALUES (${P("platform_accounts")}, $1, 'lease-' || $2)` },
   runs: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.runs(tenant_id, kind) VALUES ($1, 'crawl' || $2)" },
   datasets: { owner: "tenant_id", insert: `INSERT INTO hypercrawl.datasets(tenant_id, name, run_id) VALUES ($1, $2, ${P("runs")})` },
@@ -45,7 +46,9 @@ const FIXTURES: Record<string, Fixture> = {
   // One row per tenant: the own-row write upserts, and the WITH CHECK still refuses another tenant.
   tenant_quotas: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.tenant_quotas(tenant_id, requests_per_minute) VALUES ($1, 60) ON CONFLICT (tenant_id) DO UPDATE SET requests_per_minute = excluded.requests_per_minute" },
   tenant_rate_buckets: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.tenant_rate_buckets(tenant_id, tokens) VALUES ($1, 1) ON CONFLICT (tenant_id) DO UPDATE SET tokens = excluded.tokens" },
+  tenant_browser_contexts: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.tenant_browser_contexts(id, tenant_id, replica, kind, expires_at) VALUES (gen_random_uuid(), $1, 'replica-' || $2, 'render', now() + interval '1 minute')" },
   tenant_spend_daily: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.tenant_spend_daily(tenant_id, day, usd) VALUES ($1, current_date, 0.01) ON CONFLICT (tenant_id, day) DO UPDATE SET usd = excluded.usd" },
+  route_requests: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.route_requests(tenant_id, host, path_template, intent, auth_state, hour, candidate_id, outcome, latency_ms) VALUES ($1, $2 || '.test', '/', 'read', 'anonymous', 0, 'fetch', 'success', 1)" },
   mcp_session_owners: { owner: "tenant_id", insert: "INSERT INTO hypercrawl.mcp_session_owners(session_id, tenant_id, owner_url, expires_at) VALUES ($1 || $2 || gen_random_uuid(), $1, 'http://replica.test', now() + interval '1 hour')" },
 };
 const ORDER = Object.keys(FIXTURES);

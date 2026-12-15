@@ -10,9 +10,12 @@
 
 export const REDACTED = "REDACTED";
 
-const EMAIL_RE = /(?<![\w.+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+(?!(?:png|jpe?g|gif|webp|svg|avif|ico|js|mjs|css|json|woff2?)(?![\w-]))[A-Za-z]{2,24}(?![\w-])/g;
+// The optional leading group keeps a JS/JSON escape (\u003c, \n, ...) glued to the
+// address intact, so redacting inside a JSON string never leaves an invalid escape.
+const EMAIL_RE = /(?:(\\u[0-9a-fA-F]{4}|\\[nrtbf"/]|\\)|(?<![\w.+\\-]))[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+(?!(?:png|jpe?g|gif|webp|svg|avif|ico|js|mjs|css|json|woff2?)(?![\w-]))[A-Za-z]{2,24}(?![\w-])/g;
 /** Percent- or entity-encoded "@" in mailto links. */
-const MAILTO_RE = /mailto:[^"'\s<>)]+/gi;
+/** Stops at a backslash too, so the escape before a closing quote in JSON-escaped HTML survives. */
+const MAILTO_RE = /mailto:[^"'\s<>)\\]+/gi;
 /**
  * Phone numbers: +CC followed by grouped digits, or a North-American (xxx) xxx-xxxx /
  * xxx-xxx-xxxx / xxx.xxx.xxxx form. Requires separators so "20261212" or "$1,299.00" are not hit.
@@ -37,7 +40,8 @@ const KEY_RES: RegExp[] = [
 /** Query / fragment parameters whose values are credentials or session handles. */
 const SECRET_PARAM =
   "(?:access_?token|id_?token|refresh_?token|auth(?:_?token)?|token|api_?key|apikey|key|secret|sig|signature|session(?:_?id)?|sessid|sid|jsessionid|phpsessid|password|passwd|pwd|code|state|nonce|csrf(?:_?token)?|xsrf(?:_?token)?|authenticity_token|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|googleaccessid|policy|ticket|hash|email|e-mail|phone|tel)";
-const PARAM_RE = new RegExp(`([?&;#]|&amp;)(${SECRET_PARAM})=([^&#"'\\s<>]*)`, "gi");
+// The value stops at a backslash so the escape before a closing quote in JSON survives.
+const PARAM_RE = new RegExp(`([?&;#]|&amp;)(${SECRET_PARAM})=([^&#"'\\s<>\\\\]*)`, "gi");
 /** HTML attributes / meta tags that carry per-request secrets. */
 const META_TOKEN_RE = /(<meta\b[^>]*\bname\s*=\s*["'](?:csrf-token|csrf-param|_csrf|xsrf-token|request-id|authenticity_token)["'][^>]*\bcontent\s*=\s*["'])([^"']*)(["'])/gi;
 const META_TOKEN_RE2 = /(<meta\b[^>]*\bcontent\s*=\s*["'])([^"']*)(["'][^>]*\bname\s*=\s*["'](?:csrf-token|_csrf|xsrf-token|authenticity_token)["'])/gi;
@@ -58,7 +62,7 @@ export function scrubText(input: string): string {
   s = s.replace(HIDDEN_TOKEN_RE, `$1${REDACTED}$3`);
   s = s.replace(NONCE_ATTR_RE, `$1${REDACTED}$3`);
   s = s.replace(JSON_SECRET_RE, `$1${REDACTED}$3`);
-  s = s.replace(EMAIL_RE, `${REDACTED}@example.invalid`);
+  s = s.replace(EMAIL_RE, (_m, esc: string | undefined) => `${esc ?? ""}${REDACTED}@example.invalid`);
   for (const re of PHONE_RES) s = s.replace(re, `[phone ${REDACTED}]`);
   return s;
 }

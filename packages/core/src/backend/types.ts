@@ -17,6 +17,7 @@
 import type { ActionablePage, NavigablePage, ChallengePage, StorageState } from "../browser.js";
 import type { ResponseEmitter } from "../network.js";
 import type { OpenedDrivablePage } from "./driver-types.js";
+import type { BrowserIdentity } from "../identity.js";
 
 /** Which browser runtime a job runs on. */
 export type BackendId = "playwright" | "puppeteer";
@@ -36,11 +37,16 @@ export interface OpenPageSpec {
   launchArgs?: string[];
   /** Explicit UA; when omitted the UA is derived from the running browser (stealth.ts). */
   userAgent?: string;
-  /** Viewport; defaults to 1366x900 when omitted. */
+  /** Viewport; defaults to the identity's (host default identity when none). */
   viewport?: { width: number; height: number };
+  /**
+   * The browser identity: seeded device profile, viewport/screen/DPR, locale,
+   * timezone and Accept-Language. Omitted: the host default identity.
+   */
+  identity?: BrowserIdentity;
   /** Extra HTTP headers (e.g. `Accept-Language`). */
   extraHTTPHeaders?: Record<string, string>;
-  /** Browser locale (e.g. "en-US"). */
+  /** Browser locale (e.g. "en-US"); overrides the identity's language when set. */
   locale?: string;
   /** Already-resolved proxy URL (http/https/socks5, optional user:pass@). */
   proxyUrl?: string;

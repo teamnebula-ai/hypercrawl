@@ -1,0 +1,28 @@
+{
+  "kind": "spa",
+  "note": "Angular SSR with partial content; requestIdleCallback fetches the data at 900 ms",
+  "dataUrl": "/api/recs",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 1500,
+      "markers": [
+        "angular"
+      ]
+    },
+    {
+      "at": 1450,
+      "textLength": 2500,
+      "markers": [
+        "angular"
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "at": 900,
+      "url": "/api/recs",
+      "duration": 500
+    }
+  ]
+}

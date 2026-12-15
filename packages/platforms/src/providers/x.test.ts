@@ -10,7 +10,7 @@ import {
   TIMELINE_QUERY,
 } from "./x.js";
 import { urlMatches } from "./tiktok-capture.js";
-import { checkProviderShape, checkResultShape } from "../conformance.js";
+import { checkProviderShape, checkResultShape } from "../test-helpers/conformance.js";
 import type { PlatformContext } from "../types.js";
 
 /** A UserTweets timeline: instructions -> entries -> ... -> tweet_results.result. */

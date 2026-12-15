@@ -1,4 +1,7 @@
-export type DocumentKind = "pdf" | "docx" | "xlsx" | "pptx";
+export type DocumentKind = "pdf" | "docx" | "xlsx" | "pptx" | "doc" | "xls" | "ppt";
+
+/** Office formats parsed by the (worker-isolated) Office parser, i.e. everything but PDF. */
+export type OfficeKind = Exclude<DocumentKind, "pdf">;
 
 export type TruncationReason = "bytes" | "pages" | "time" | "chars" | "rows" | "cols";
 
@@ -15,8 +18,16 @@ export interface DocumentLimits {
   maxSheetRows: number;
   /** Most columns per spreadsheet sheet. */
   maxSheetCols: number;
-  /** Run PDF parsing in a worker thread that can be terminated on timeout. */
+  /** Parse in a worker thread (memory cap, hard-kill timeout); in-process when false. */
   worker: boolean;
+  /** OCR image-only PDF pages (off by default; needs the optional tesseract.js package). */
+  ocr: boolean;
+  /** Most pages OCR'd per document. */
+  ocrMaxPages: number;
+  /** Tesseract language(s), e.g. "eng" or "eng+deu". */
+  ocrLang: string;
+  /** Directory holding `<lang>.traineddata[.gz]`; defaults to the installed @tesseract.js-data package. */
+  ocrLangPath?: string;
 }
 
 export const DEFAULT_DOCUMENT_LIMITS: DocumentLimits = {
@@ -27,6 +38,9 @@ export const DEFAULT_DOCUMENT_LIMITS: DocumentLimits = {
   maxSheetRows: 500,
   maxSheetCols: 50,
   worker: true,
+  ocr: false,
+  ocrMaxPages: 20,
+  ocrLang: "eng",
 };
 
 export interface DocumentExtraction {
@@ -41,10 +55,12 @@ export interface DocumentExtraction {
   pages?: number;
   /** How many of them were extracted (< pages when a cap hit). */
   pagesExtracted?: number;
-  /** PDF only: the document is (mostly) image-only. Reported, never OCR'd. */
+  /** PDF only: the document is (mostly) image-only (true even when OCR recovered text). */
   scanned?: boolean;
   /** PDF only: 1-based numbers of the image-only pages. */
   scannedPages?: number[];
+  /** PDF only: pages whose text came from OCR. */
+  ocrPages?: number[];
   /** Recovered tables, rows of cells (first row = header). */
   tables: string[][][];
   truncated: boolean;

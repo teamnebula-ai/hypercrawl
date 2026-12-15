@@ -19,7 +19,7 @@
 
 import { buildMarks, resolveMark, marksLegend } from "./som.js";
 import { captureWithMarks, type OverlayPage } from "./som-overlay.js";
-import type { ElementRef } from "./types.js";
+import type { ElementRef } from "@hypercrawl/browser";
 import { attachPartialCost } from "@hypercrawl/core";
 
 /** The page seam the SoM rung drives: overlay/screenshot + read elements + click a ref. */

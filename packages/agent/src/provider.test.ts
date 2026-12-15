@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { resolveAgentModel } from "./provider.js";
+import { resolveAgentModel, agentModelUnavailable } from "./provider.js";
 
 describe("resolveAgentModel", () => {
   it("returns an Anthropic-backed model on the default (unset) provider", () => {
@@ -164,5 +164,26 @@ describe("resolveAgentModel — openai-shaped Hermes and model override", () => 
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+});
+
+describe("agentModelUnavailable (F2: fail before a browser opens)", () => {
+  it("reports a missing Anthropic key on the default provider", () => {
+    expect(agentModelUnavailable({})).toMatch(/ANTHROPIC_API_KEY/);
+    expect(agentModelUnavailable({ HYPERCRAWL_LLM_PROVIDER: "claude" })).toMatch(/ANTHROPIC_API_KEY/);
+  });
+
+  it("is satisfied by an API key", () => {
+    expect(agentModelUnavailable({ ANTHROPIC_API_KEY: "sk-test" })).toBeUndefined();
+  });
+
+  it("does not judge Hermes, auto-with-Hermes or Cursor, which bring their own credentials", () => {
+    expect(agentModelUnavailable({ HYPERCRAWL_LLM_PROVIDER: "hermes", HERMES_LLM_URL: "http://h" })).toBeUndefined();
+    expect(agentModelUnavailable({ HYPERCRAWL_LLM_PROVIDER: "auto", HERMES_LLM_URL: "http://h" })).toBeUndefined();
+    expect(agentModelUnavailable({ HYPERCRAWL_LLM_PROVIDER: "cursor" })).toBeUndefined();
+  });
+
+  it("reports hermes or auto without a URL: they fall back to Anthropic, which has no key", () => {
+    expect(agentModelUnavailable({ HYPERCRAWL_LLM_PROVIDER: "hermes" })).toMatch(/ANTHROPIC_API_KEY/);
   });
 });

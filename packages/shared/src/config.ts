@@ -38,7 +38,26 @@ function flag(fallback: boolean) {
     .transform((v) => v ?? fallback);
 }
 
-/** A flag that is on for any non-empty value (Chromium-style switches). */
+/**
+ * Humanize setting: auto | off | light | full. auto (the default) picks a profile per
+ * action. The user-facing names are aliases: fast = off, careful = light, safe = full.
+ * Back-compat with the old 0/1 flag: the false words (0, off, false, no) are off and the
+ * true words (1, true, yes, on) are light.
+ */
+const HUMANIZE_ALIASES: Record<string, "off" | "light" | "full"> = { fast: "off", careful: "light", safe: "full" };
+function humanizeProfile() {
+  return z
+    .string()
+    .transform((v) => v.trim().toLowerCase())
+    .refine((v) => v === "auto" || v === "light" || v === "full" || v in HUMANIZE_ALIASES || TRUE_WORDS.has(v) || FALSE_WORDS.has(v), {
+      message: "expected auto | off | light | full (or fast / careful / safe, 0 / 1)",
+    })
+    .transform((v): "auto" | "off" | "light" | "full" =>
+      v === "auto" || v === "light" || v === "full" ? v : (HUMANIZE_ALIASES[v] ?? (FALSE_WORDS.has(v) ? "off" : "light")))
+    .optional()
+    .transform((v): "auto" | "off" | "light" | "full" => v ?? "auto");
+}
+
 function presence() {
   return z
     .string()
@@ -122,6 +141,14 @@ function list() {
     .optional()
     .transform((v) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean));
 }
+/** A comma list with a default when unset; "none" (or off) clears it. */
+function listDefault(fallback: readonly string[]) {
+  return z
+    .string()
+    .optional()
+    .transform((v) =>
+      v === undefined ? [...fallback] : ["none", "off"].includes(v.trim().toLowerCase()) ? [] : v.split(",").map((s) => s.trim()).filter(Boolean));
+}
 function proxyList() {
   return z
     .string()
@@ -202,17 +229,26 @@ export const ENV_VARS = {
   // ---- core
   HYPERCRAWL_DATA_DIR: v({ group: "core", schema: str(), default: "~/.hypercrawl", description: "Directory for local state (registry, sessions, caches)." }),
   HYPERCRAWL_TENANT_ID: v({ group: "core", schema: strDefault("local"), default: "local", description: "Tenant id for CLI and self-host operations." }),
+  HYPERCRAWL_ROUTER: v({ group: "core", schema: oneOf(["v0", "v1"] as const, "v0"), default: "v0", description: "Route chooser (@hypercrawl/router). v0: cheapest candidate with >= 95% success over HYPERCRAWL_ROUTER_MIN_RUNS recent runs. v1: Thompson sampling with a cost-aware reward." }),
+  HYPERCRAWL_ROUTER_MIN_RUNS: v({ group: "core", schema: int(10, 1), default: "10", description: "Recent runs a route needs before router v0 trusts its success rate." }),
+  HYPERCRAWL_ROUTER_LAMBDA: v({ group: "core", schema: num(1, 0), default: "1", description: "Router v1 cost weight: reward = success - lambda * USD / 0.10. 0 ignores cost." }),
+  HYPERCRAWL_ROUTER_LOG: v({ group: "core", schema: oneOf(["auto", "memory", "postgres", "off"] as const, "auto"), default: "auto", description: "Where the router request log (one row per read/data verb call: features, route, outcome, latency, USD) is kept. auto uses Postgres (route_requests) when APP_DATABASE_URL or DATABASE_URL is set, else process memory." }),
+  HYPERCRAWL_ROUTER_LOG_RETENTION_DAYS: v({ group: "core", schema: num(30, 0), default: "30", description: "Days of router request-log rows to keep. After a logged call, the tenant's older rows are deleted (at most once an hour per tenant). 0 keeps them forever." }),
   HYPERCRAWL_LOG_LEVEL: v({ group: "core", schema: oneOf(["debug", "info", "warn", "error"], "info"), default: "info", description: "Log verbosity." }),
   HYPERCRAWL_DEBUG_ERRORS: v({ group: "core", schema: flag(false), default: "0", description: "Print full stack traces for CLI failures." }),
   HYPERCRAWL_UPLOAD_ROOT: v({ group: "core", schema: absPath(), description: "Absolute directory the agent may upload files from. Unset disables uploads." }),
-  HYPERCRAWL_TOOLSETS: v({ group: "core", schema: strDefault("core"), default: "core", example: "core", description: "Comma-separated MCP toolsets to register; `all` registers every tool. Default is the core set." }),
+  HYPERCRAWL_TOOLSETS: v({ group: "core", schema: strDefault("verbs"), default: "verbs", example: "verbs,crawl", description: "Comma-separated MCP toolsets to register; `all` registers every tool. Default is the 8 verbs (hypercrawl_read/data/act/find/session/watch/runs/status); set `legacy` (or `core`, `crawl`, ...) to get the pre-Phase 7 tool names back." }),
   HYPERCRAWL_EVALUATE: v({ group: "core", schema: flag(false), default: "0", description: "Enable the arbitrary-JavaScript evaluate browser tool. Keep off on shared servers." }),
   HYPERCRAWL_EVENT_RING: v({ group: "core", schema: int(500, 1), default: "500", description: "Per-tenant event and session-notice ring size." }),
   HYPERCRAWL_RUNS_ENABLED: v({ group: "core", schema: flag(false), default: "0", description: "Start background run workers in `serve` (needs DATABASE_URL and APP_DATABASE_URL)." }),
   HYPERCRAWL_ACQUIRE_MAX_USD: v({ group: "core", schema: num(0.5, 0, undefined, true), default: "0.5", description: "Default per-acquire spend cap in USD when the caller sets none. `Infinity` disables the cap." }),
   HYPERCRAWL_LEARNING: v({ group: "core", schema: flag(true), default: "1", description: "Learn and reuse API replays and extractors per host and page pattern, so repeat runs start at the cheapest rung known to work. Set 0 to turn learning off (routing stats are still recorded)." }),
+  HYPERCRAWL_LEARN_SETTLE_MAX_MS: v({ group: "core", schema: int(6000, 0, 60000), default: "6000", description: "Cap (ms) on the learning pass's settle after page load. Pages that look like single-page apps are held until network and DOM go quiet so late data requests are recorded; static pages are not held at all." }),
   HYPERCRAWL_DATA_RELEVANCE: v({ group: "core", schema: flag(true), default: "1", description: "Require extracted records to be relevant to the request. 0 restores the old any-record behaviour." }),
+  HYPERCRAWL_DATA_TEXT_VERIFIED: v({ group: "core", schema: flag(true), default: "1", description: "Let a data request with a needle succeed from the page's main text when no structured data (API replay, hydration, JSON-LD) carries it. The needle must be a whole-token match in main content on a page that is not blocked, a soft 404, a login wall or an empty app shell. The result is marked `text-verified` with a lower confidence. 0 restores structured-data-only success." }),
   HYPERCRAWL_HEAL_MIN_CONFIDENCE: v({ group: "core", schema: num(0.7, 0, 1), default: "0.7", description: "Minimum confidence for a self-healed extractor to be accepted. 0 disables the floor." }),
+  HYPERCRAWL_STRUCTURE_REUSE: v({ group: "core", schema: flag(true), default: "1", description: "Check a stored extract tool's DOM structure fingerprint before running it on a revisit: and report reuse / heal / regenerate in the extract result (advisory; the tool always runs). 0 restores the behaviour before structure checks: no check, no metadata." }),
+  HYPERCRAWL_READ_SCRIPTS: v({ group: "core", schema: flag(true), default: "1", description: "Read scripts: after the first hydration win on a host and page pattern whose data is in the plain HTML, store a recipe and answer later pages of that pattern from one plain fetch (no browser), after a DOM structure check and the same checks the ladder uses. A recipe that misses twice in a row (fails its checks or no longer fits the page) is dropped and relearned. Needs learning on and fetch first. 0 turns recipes off." }),
 
   // ---- server
   HYPERCRAWL_HTTP_HOST: v({ group: "server", schema: strDefault("127.0.0.1"), default: "127.0.0.1", description: "Interface the HTTP transport binds to." }),
@@ -223,10 +259,11 @@ export const ENV_VARS = {
   HYPERCRAWL_MAX_SESSIONS: v({ group: "server", schema: int(4, 1), default: "4", description: "Maximum concurrent interactive browser sessions." }),
   HYPERCRAWL_QUOTA_REQUESTS_PER_MINUTE: v({ group: "scale", schema: int(0, 0), default: "0", description: "Default per-tenant request rate (token bucket refill per minute) for HTTP MCP, /v1 and stdio tool calls. 0 disables the limit." }),
   HYPERCRAWL_QUOTA_BURST: v({ group: "scale", schema: intOpt(0), description: "Default token bucket capacity. Unset uses the requests/minute value." }),
-  HYPERCRAWL_QUOTA_BROWSER_CONTEXTS: v({ group: "scale", schema: int(0, 0), default: "0", description: "Default per-tenant limit on concurrent browser contexts (interactive sessions plus rendered fetches) on each replica. 0 disables the limit." }),
+  HYPERCRAWL_QUOTA_BROWSER_CONTEXTS: v({ group: "scale", schema: int(0, 0), default: "0", description: "Default per-tenant limit on concurrent browser contexts across all replicas (rendered fetches, interactive sessions, agent, apply and account browsers). Shared through Postgres when DATABASE_URL is set. 0 disables the limit." }),
   HYPERCRAWL_QUOTA_USD_PER_DAY: v({ group: "scale", schema: num(0, 0), default: "0", description: "Default per-tenant spend cap per UTC day in USD (acquire spend plus async run cost). 0 disables the cap." }),
   HYPERCRAWL_QUOTA_OVERRIDES: v({ group: "scale", schema: str(), example: '{"acme":{"requestsPerMinute":600,"usdPerDay":25}}', description: "JSON map of tenant id to quota overrides (requestsPerMinute, burst, maxBrowserContexts, usdPerDay). A hypercrawl.tenant_quotas row takes precedence." }),
-  HYPERCRAWL_QUOTA_CONTEXT_WAIT_MS: v({ group: "scale", schema: int(10000, 0), default: "10000", description: "How long a rendered fetch waits for a free browser-context slot before failing with a quota error." }),
+  HYPERCRAWL_QUOTA_CONTEXT_LEASE_MS: v({ group: "scale", schema: int(60000, 1000), default: "60000", description: "Lease length of one browser-context slot in the shared quota store. Open contexts are renewed every third of it; a crashed replica's slots free once it passes." }),
+  HYPERCRAWL_QUOTA_CONTEXT_WAIT_MS: v({ group: "scale", schema: int(10000, 0), default: "10000", description: "How long a rendered fetch, agent, apply or account browser waits for a free browser-context slot before failing with a quota error." }),
   HYPERCRAWL_QUOTA_STORE: v({ group: "scale", schema: oneOf(["auto", "memory", "postgres"] as const, "auto"), default: "auto", description: "Where request buckets and daily spend live. auto uses Postgres when DATABASE_URL is set (correct across replicas), else process memory." }),
   HYPERCRAWL_SESSION_STORE: v({ group: "scale", schema: oneOf(["auto", "memory", "postgres"] as const, "auto"), default: "auto", description: "Where MCP browser-session ownership is recorded. auto uses Postgres when DATABASE_URL is set, else process memory (single replica)." }),
   HYPERCRAWL_REPLICA_URL: v({ group: "scale", schema: url(HTTP), example: "http://10.0.0.12:8080", description: "This replica's internal base URL. Other replicas forward requests for browser sessions this replica owns to it. Unset uses http://<bind host>:<port>." }),
@@ -250,6 +287,7 @@ export const ENV_VARS = {
   JEV_OPENROUTER_API_KEY: v({ group: "llm", schema: str(), secret: true, description: "OpenRouter key for JEV decisions (SERP relevance, browser checkpoint, residential and X read routing)." }),
   HYPERCRAWL_JEV_RELEVANCE: v({ group: "llm", schema: flag(false), default: "0", description: "Ask JEV to classify ambiguous SERP result sets (needs JEV_OPENROUTER_API_KEY)." }),
   HYPERCRAWL_JEV_BROWSER_CHECKPOINT: v({ group: "llm", schema: flag(false), default: "0", description: "Advisory JEV checkpoint in the visual browser loops (needs JEV_OPENROUTER_API_KEY)." }),
+  HYPERCRAWL_LLM: v({ group: "llm", schema: flag(false), default: "0", description: "Enable the LLM rungs (DOM agent, SoM, vision, tool generation). Off by default; when on they also need a model credential. A key alone no longer turns them on." }),
   HYPERCRAWL_LLM_PROVIDER: v({ group: "llm", schema: oneOf(["anthropic", "hermes", "auto", "cursor"], "anthropic"), default: "anthropic", description: "LLM backend for tool generation and agents: anthropic, hermes, auto (Hermes then fallback) or cursor." }),
   ANTHROPIC_API_KEY: v({ group: "llm", schema: str(), secret: true, description: "Anthropic API key for tool generation and the agent tiers." }),
   HERMES_LLM_URL: v({ group: "llm", schema: url(HTTP), description: "Base URL of a Hermes-compatible LLM endpoint." }),
@@ -265,6 +303,8 @@ export const ENV_VARS = {
   // ---- browser
   HYPERCRAWL_BACKEND: v({ group: "browser", schema: oneOf(["playwright", "puppeteer"], "playwright"), default: "playwright", description: "Browser automation backend." }),
   HYPERCRAWL_STEALTH: v({ group: "browser", schema: flag(true), default: "1", description: "Inject stealth patches before page scripts run." }),
+  HYPERCRAWL_STEALTH_PATCHES: v({ group: "browser", schema: oneOf(["minimal", "legacy"], "minimal"), default: "minimal", description: "Stealth init-script set: minimal (native switches and context options, measured fewer detector flags) or legacy (the full JS getter/wrapper set, for comparison)." }),
+  HYPERCRAWL_HEADLESS_MODE: v({ group: "browser", schema: oneOf(["new", "auto", "shell"], "new"), default: "new", description: "Headless build: new (full Chromium in new headless mode when installed, else the shell), auto (chromium-headless-shell for anonymous crawls, full Chromium for account and session browsers) or shell (chromium-headless-shell everywhere)." }),
   HYPERCRAWL_BROWSER_REUSE: v({ group: "browser", schema: flag(true), default: "1", description: "Reuse pooled browsers across requests." }),
   HYPERCRAWL_BROWSER_MAX_CONCURRENCY: v({ group: "browser", schema: intOpt(1), default: "clamp(cpus, 2, 6)", description: "Maximum concurrent pooled browsers." }),
   HYPERCRAWL_BROWSER_MAX_USES: v({ group: "browser", schema: int(20, 1), default: "20", description: "Leases per pooled browser before it is recycled." }),
@@ -281,6 +321,14 @@ export const ENV_VARS = {
   HYPERCRAWL_BROWSER_PROXY: v({ group: "browser", schema: url(PROXY), secret: true, description: "Proxy for the persistent browser." }),
   HYPERCRAWL_BROWSER_PROXY_SESSION: v({ group: "browser", schema: str(), description: "Sticky proxy session id for the persistent browser (required with HYPERCRAWL_BROWSER_PROXY)." }),
   HYPERCRAWL_BROWSER_TEMP_MAX_AGE_HOURS: v({ group: "browser", schema: int(24, 1), default: "24", description: "Age after which stale browser temp directories are removed." }),
+  HYPERCRAWL_HUMANIZE: v({ group: "browser", schema: humanizeProfile(), default: "auto", example: "safe", description: "Human pacing on browser drivers built with createActDriver. auto (default) picks per action: fast for anonymous reading, navigation, clicks, scrolls and typing; careful for account-bound pages and commit actions (submit, post, apply, a confirmed script); safe on HYPERCRAWL_HUMANIZE_FULL_HOSTS, on account-bound pages of HYPERCRAWL_HUMANIZE_SAFE_HOSTS, and on any host where this session saw a challenge, a 429, a pacing refusal or an action that failed to verify (sticky for the session). Hard overrides: off or fast (no pacing), light or careful (curved mouse paths to a random point, varied fast typing, short think and dwell; about 0.3 s per click), full or safe (literature-prior think time, read dwell and typing; about 2 s per action). 0 = off and 1 = light for back-compat. Plain createDriver drivers and read paths are never paced." }),
+  HYPERCRAWL_HUMANIZE_FULL_HOSTS: v({ group: "browser", schema: list(), example: "linkedin.com,x.com", description: "Host suffixes (comma-separated) whose actions use the full (safe) humanize profile whatever HYPERCRAWL_HUMANIZE says, unless it is off. Empty by default." }),
+  HYPERCRAWL_HUMANIZE_SAFE_HOSTS: v({ group: "browser", schema: listDefault(["linkedin.com", "x.com", "twitter.com", "reddit.com", "facebook.com", "instagram.com", "tiktok.com"]), default: "linkedin.com,x.com,twitter.com,reddit.com,facebook.com,instagram.com,tiktok.com", example: "linkedin.com,x.com", description: "Under HYPERCRAWL_HUMANIZE=auto: host suffixes (comma-separated) whose account-bound pages (an account key or a saved session) use the full (safe) profile. Anonymous pages on these hosts stay fast. none clears the list." }),
+  HYPERCRAWL_HUMAN_TYPO_RATE: v({ group: "browser", schema: num(0.01, 0, 0.2), default: "0.01", description: "Per-letter chance of a typo that is then erased with Backspace while humanized typing (full profile; light never makes typos)." }),
+  HYPERCRAWL_HUMAN_MAX_DWELL_MS: v({ group: "browser", schema: int(5000, 0, 60000), default: "5000", description: "Cap on the read dwell before the first action on a page (the light profile is further capped at 250 ms)." }),
+  HYPERCRAWL_ACTION_DAILY_CAP: v({ group: "browser", schema: int(200, 0), default: "200", description: "Clicks, typed entries, key presses, selects and uploads allowed per account per local day on paced drivers. 0 disables the cap." }),
+  HYPERCRAWL_QUIET_HOURS: v({ group: "browser", schema: strDefault("23:00-07:00"), default: "23:00-07:00", description: "Local hours (HH:MM-HH:MM, owner's timezone) when paced drivers refuse actions, navigation, page scripts and downloads; off disables." }),
+  HYPERCRAWL_OWNER_TIMEZONE: v({ group: "browser", schema: str(), default: "host timezone", example: "America/New_York", description: "IANA timezone used for daily action caps and quiet hours." }),
   HYPERCRAWL_ASSUME_NO_KEYRING: v({ group: "browser", schema: flag(false), default: "0", description: "Treat a local Chrome profile as written without an OS keyring when importing cookies." }),
 
   // ---- profiles
@@ -297,6 +345,8 @@ export const ENV_VARS = {
   HYPERCRAWL_PROXY_TEMPLATE: v({ group: "proxy", schema: z.string().refine((s) => s.includes("{session}"), { message: "expected a {session} placeholder" }).optional(), secret: true, description: "Proxy URL with a {session} placeholder, expanded into a pool." }),
   HYPERCRAWL_PROXY_POOL_SIZE: v({ group: "proxy", schema: int(10, 1), default: "10", description: "Pool size for HYPERCRAWL_PROXY_TEMPLATE." }),
   HYPERCRAWL_PROXY_SESSION: v({ group: "proxy", schema: str(), description: "Sticky session id applied to the default proxy." }),
+  HYPERCRAWL_PROXY_HOME_GEO: v({ group: "proxy", schema: str(), example: "us/or/portland", description: "Owner home location (country[/region[/city]]) filled into {country}/{region}/{city} of an account's sticky exit when the caller gives no geo." }),
+  HYPERCRAWL_PROXY_GEO_CASE: v({ group: "proxy", schema: oneOf(["lower-alnum", "lower-underscore", "lower-dash"], "lower-alnum"), default: "lower-alnum", description: "How multi-word geo values are spelled in a proxy template (newyork, new_york, new-york)." }),
   HYPERCRAWL_PROXY_BYPASS: v({ group: "proxy", schema: strDefault(".gov,.mil"), default: ".gov,.mil", emptyIsValue: true, description: "Chromium-style proxy bypass list. Empty disables bypassing." }),
   HYPERCRAWL_RESIDENTIAL_PROXY: v({ group: "proxy", schema: url(PROXY), secret: true, description: "Residential exit used to escalate soft-blocked pages." }),
   HYPERCRAWL_NATIVE_PROXY: v({ group: "proxy", schema: url(PROXY), secret: true, description: "Sticky exit for native platform capture." }),
@@ -308,6 +358,7 @@ export const ENV_VARS = {
   HYPERCRAWL_IPROYAL_PAUSE_FILE: v({ group: "proxy", schema: str(), description: "File whose presence pauses IPRoyal admission without a restart." }),
   HYPERCRAWL_IPROYAL_API_TOKEN: v({ group: "proxy", schema: str(), secret: true, description: "IPRoyal Residential API token for the balance check before admitting a job." }),
   HYPERCRAWL_IPROYAL_RESERVE_GB: v({ group: "proxy", schema: num(0.25, 0), default: "0.25", description: "Remaining IPRoyal balance (GB) below which new jobs are refused." }),
+  HYPERCRAWL_PROXY_USD_PER_GB: v({ group: "proxy", schema: num(7, 0), default: "7", description: "Price of metered proxy traffic in USD per GB (10^9 bytes), used to price requests in the router request log." }),
 
   // ---- antibot
   HYPERCRAWL_BLOCK_DETECTION: v({ group: "antibot", schema: oneOf(["default", "legacy"], "default"), default: "default", description: "Block detector. `legacy` restores the old substring detector for one release." }),
@@ -319,13 +370,21 @@ export const ENV_VARS = {
 
   // ---- crawl
   HYPERCRAWL_CRAWL_BUDGET_MS: v({ group: "crawl", schema: int(55_000, 1), default: "55000", description: "Per-page escalation ladder time budget." }),
+  HYPERCRAWL_PAGE_BUDGET_MS: v({ group: "crawl", schema: int(30_000, 0), default: "30000", description: "Overall time budget for one page across fetch, render and escalation, used when the caller sets no timeout. A page that has not answered by then ends with TIMEOUT. 0 means no page clock." }),
+  HYPERCRAWL_CHALLENGE_WAIT_MS: v({ group: "crawl", schema: int(8_000, 0), default: "8000", description: "Longest wait for a self-solving JS challenge (Cloudflare, AWS WAF) to clear before the page is reported blocked." }),
+  HYPERCRAWL_STATIC_BLOCK_WAIT_MS: v({ group: "crawl", schema: int(3_000, 0), default: "3000", description: "A block page that no JS challenge can clear (captcha gate, access-denied page) and that stops changing is given up on after this long." }),
+  HYPERCRAWL_FETCH_FIRST: v({ group: "crawl", schema: flag(true), default: "1", description: "hypercrawl_crawl and hypercrawl_acquire try a plain HTTP fetch first (acquire: hydration, structured data and verified text run on it) and render in a browser only when the fetched page is blocked, an app shell or too thin, or no cheap rung wins. Results say which path served them (_meta.via / served). 0 always renders. Skipped when an egress proxy is configured." }),
   HYPERCRAWL_CRAWL_DELAY_MS: v({ group: "crawl", schema: intOpt(0), default: "250 (serve), 0 (library)", description: "Minimum delay between requests to one host. 0 turns it off." }),
   HYPERCRAWL_CRAWL_JITTER_MS: v({ group: "crawl", schema: intOpt(0), default: "25% of the delay", description: "Random jitter added to the per-host delay." }),
-  HYPERCRAWL_DOCUMENTS: v({ group: "crawl", schema: flag(true), default: "1", description: "Fetch and extract PDF/DOCX/XLSX/PPTX URLs as markdown in crawl and acquire. 0 renders them like any page." }),
+  HYPERCRAWL_DOCUMENTS: v({ group: "crawl", schema: flag(true), default: "1", description: "Fetch and extract PDF/DOCX/XLSX/PPTX (and legacy DOC/XLS/PPT) URLs as markdown on every crawl path. 0 renders them like any page." }),
   HYPERCRAWL_DOC_MAX_BYTES: v({ group: "crawl", schema: int(26_214_400, 1), default: "26214400", description: "Largest document (bytes) downloaded and parsed." }),
   HYPERCRAWL_DOC_MAX_PAGES: v({ group: "crawl", schema: int(200, 1), default: "200", description: "Most PDF pages, slides or sheets extracted from one document." }),
   HYPERCRAWL_DOC_TIMEOUT_MS: v({ group: "crawl", schema: int(20_000, 1), default: "20000", description: "Parse time budget for one document; the PDF worker is terminated past it." }),
-  HYPERCRAWL_DOC_WORKER: v({ group: "crawl", schema: flag(true), default: "1", description: "Parse PDFs in a terminable worker thread. 0 parses in-process under a timeout." }),
+  HYPERCRAWL_DOC_WORKER: v({ group: "crawl", schema: flag(true), default: "1", description: "Parse PDF and Office documents in a terminable worker thread (memory cap, hard timeout). 0 parses in-process under a timeout." }),
+  HYPERCRAWL_DOC_OCR: v({ group: "crawl", schema: flag(false), default: "0", description: "OCR image-only (scanned) PDF pages with the optional tesseract.js package. Never downloads language data." }),
+  HYPERCRAWL_DOC_OCR_MAX_PAGES: v({ group: "crawl", schema: int(20, 1), default: "20", description: "Most scanned pages OCR'd per document." }),
+  HYPERCRAWL_DOC_OCR_LANG: v({ group: "crawl", schema: str(), default: "eng", description: "Tesseract language(s) for OCR, e.g. eng or eng+deu." }),
+  HYPERCRAWL_DOC_OCR_LANG_PATH: v({ group: "crawl", schema: str(), description: "Directory with <lang>.traineddata(.gz) for OCR. Defaults to the installed @tesseract.js-data/<lang> package." }),
 
   // ---- search
   HYPERCRAWL_SEARXNG_URL: v({ group: "search", schema: url(HTTP), description: "Base URL of your SearXNG instance." }),
@@ -362,6 +421,9 @@ export const ENV_VARS = {
   HYPERCRAWL_EGRESS_NAVIGATION_FETCH: v({ group: "egress", schema: flag(true), default: "1", description: "Route fallback only (HYPERCRAWL_EGRESS_GUARD=route, or no CDP): walk Playwright navigation redirect chains from Node so every hop is checked before it is sent. Set 0 to let Chrome send navigations itself (keeps Chrome's TLS fingerprint; later hops are only caught after they are sent). Ignored by the default cdp guard, which never fetches from Node." }),
 
   // ---- platforms
+  HYPERCRAWL_LINKEDIN_ACT: v({ group: "platforms", schema: flag(false), default: "0", description: "Owner decision: allow LinkedIn action scripts (hypercrawl_act action=script) on live LinkedIn hosts. Off by default; LinkedIn profile sessions stay read-only either way." }),
+  HYPERCRAWL_SCRIPT_DAILY_CAP: v({ group: "platforms", schema: int(20, 0), default: "20", description: "Irreversible actions (posts, replies, comments, form sends) one tenant may run per action script in any rolling 24 hours via hypercrawl_act action=script. 0 = no cap." }),
+  HYPERCRAWL_SCRIPT_MIN_GAP_S: v({ group: "platforms", schema: int(60, 0), default: "60", description: "Minimum seconds between two irreversible actions of one tenant and action script (hypercrawl_act action=script). 0 = no gap." }),
   HYPERCRAWL_INSTAGRAM_ACTIONS: v({ group: "platforms", schema: flag(false), default: "0", description: "Allow Instagram write actions." }),
   HYPERCRAWL_INSTAGRAM_DAILY_CEILING: v({ group: "platforms", schema: int(1000, 0), default: "1000", description: "Daily backstop on Instagram actions per account." }),
   HYPERCRAWL_ACCOUNT_LEASE_TTL_MS: v({ group: "platforms", schema: int(120000, 5000), default: "120000", description: "How long a worker holds a platform account before its lease expires unless renewed by heartbeat (a crashed holder's account is reclaimed after this)." }),
@@ -394,6 +456,8 @@ export const ENV_VARS = {
   BENCH_PERF_ITERATIONS: v({ group: "bench", schema: int(30, 1), default: "30", description: "Iterations for the perf bench suite." }),
   BENCH_SCALE_SAMPLES: v({ group: "bench", schema: int(150, 1), default: "150", description: "Latency samples per measurement in the scale bench suite." }),
   BENCH_CORPUS_DIR: v({ group: "bench", schema: absPath(), description: "Directory holding the real-page corpus (manifest.json + raw/). Default bench/corpus." }),
+  BENCH_CAPTURE_PROXY: v({ group: "bench", schema: url(HTTP), secret: true, description: "Outbound HTTP(S) proxy for a second-vantage corpus capture (bench:capture --vantage <name>). Never used for the primary capture." }),
+  BENCH_SECOND_LABELS: v({ group: "bench", schema: absPath(), description: "Second labeller's label file for inter-labeller agreement (Cohen's kappa). Default <corpus>/labels-second.json." }),
 } satisfies Record<string, EnvVarSpec>;
 
 export type EnvVarName = keyof typeof ENV_VARS;
@@ -618,4 +682,13 @@ export function loadConfig(env: Env = process.env): HyperCrawlConfig {
     hermesLlmModel: values.HERMES_LLM_MODEL,
     issues,
   };
+}
+
+/**
+ * Are the LLM rungs (DOM agent, SoM, vision, tool generation) switched on?
+ * Only HYPERCRAWL_LLM=1 turns them on; a credential alone does not.
+ */
+export function llmEnabled(env: Env = process.env): boolean {
+  const raw = env.HYPERCRAWL_LLM?.trim().toLowerCase();
+  return raw !== undefined && TRUE_WORDS.has(raw);
 }

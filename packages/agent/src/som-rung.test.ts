@@ -13,7 +13,7 @@ import {
   type SomModel,
   type SomModelReply,
 } from "./som-rung.js";
-import type { ElementRef } from "./types.js";
+import type { ElementRef } from "@hypercrawl/browser";
 
 function el(ref: string): ElementRef {
   return { ref, role: "button", name: ref, x: 100, y: 50, w: 40, h: 20 };

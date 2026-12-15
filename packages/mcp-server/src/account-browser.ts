@@ -21,7 +21,9 @@
  */
 
 import type { OrgAccount, StorageState } from "@hypercrawl/registry";
+import { accountBrowserIdentity, withDrivablePage, type BrowserIdentity } from "@hypercrawl/core";
 import { blockCooldownMs, type AccountLease, type AccountLeaser, type LeaseOutcome } from "@hypercrawl/platforms";
+import { holdBrowserContext } from "./browser-gate.js";
 import { hasStoreLeases, LEASE_HOLDER, leaseConfig, leaserFor, startHeartbeat } from "./account-lease.js";
 import { IG_OPERATION_GAP_MS, IG_READ_BUDGET_MS, InstagramRequestDeferredError, instagramRetryAfterMs, limitInstagramRequestBudget, RATE_LIMIT_COOLDOWN_MS } from "./instagram-web.js";
 
@@ -57,8 +59,11 @@ export interface AccountBrowserDeps {
    * Only used when the store has no durable leases of its own.
    */
   lock?<T>(key: string, fn: () => Promise<T>): Promise<{ busy: true } | { busy: false; value: T }>;
-  /** Open a stealth browser with exactly this proxy and storageState. */
-  open(opts: { proxy: string; storageState: StorageState }): Promise<{
+  /**
+   * Open a stealth browser with exactly this proxy and storageState, presenting the
+   * account's own seeded identity (device, viewport, locale, timezone from its exit geo).
+   */
+  open(opts: { proxy: string; storageState: StorageState; identity: BrowserIdentity }): Promise<{
     page: unknown; close(): Promise<void>;
     /** The browser's whole cookie jar now, to write back after the op. */
     cookies?: () => Promise<StorageState["cookies"]>;
@@ -160,8 +165,21 @@ export async function withAccountBrowser<T>(
 
     const started = now();
     // From here the account is driven: the budget unit is spent.
+    // One of the tenant's browser-context slots, taken before the budget unit is spent.
+    const releaseSlot = await holdBrowserContext("account", tenantId);
     report({});
-    const { page, close, cookies } = await deps.open({ proxy: account.proxyUrl, storageState: state });
+    let opened: Awaited<ReturnType<AccountBrowserDeps["open"]>>;
+    try {
+      const identity = accountBrowserIdentity({
+        tenantId, platform: account.platform || "instagram", label: account.label,
+        geo: account.proxyGeo ?? null, env: deps.env ?? process.env,
+      });
+      opened = await deps.open({ proxy: account.proxyUrl, storageState: state, identity });
+    } catch (err) {
+      releaseSlot();
+      throw err;
+    }
+    const { page, close, cookies } = opened;
     try {
       let value: T;
       try {
@@ -209,7 +227,7 @@ export async function withAccountBrowser<T>(
       await saveJar(deps, tenantId, accountId, state, cookies);
       return { ok: true, value };
     } finally {
-      await close();
+      try { await close(); } finally { releaseSlot(); }
     }
   };
 
@@ -217,4 +235,16 @@ export async function withAccountBrowser<T>(
   if (hasStoreLeases(deps.store) || !deps.lock) return run();
   const locked = await deps.lock(`instagram-account:${tenantId}:${accountId}`, run);
   return locked.busy ? { ok: false, code: "ACCOUNT_BUSY" } : locked.value;
+}
+
+/**
+ * The production opener for a pinned account: a headless Puppeteer page through exactly
+ * the account's exit (no shared fallback), with its stored session and identity.
+ */
+export async function openPinnedAccountBrowser(opts: { proxy: string; storageState: StorageState; identity: BrowserIdentity }): Promise<{
+  page: unknown; close(): Promise<void>;
+}> {
+  return withDrivablePage({
+    proxy: opts.proxy, backend: "puppeteer", headless: true, storageState: opts.storageState, identity: opts.identity,
+  });
 }

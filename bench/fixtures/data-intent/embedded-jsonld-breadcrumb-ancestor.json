@@ -1,0 +1,1 @@
+{"url":"https://cloud.example/guide/rotate","needle":"Developer Guide","gold":{"success":false,"relevant":[]},"note":"Guard: the needle names a parent breadcrumb, not the current page. Navigation is not page data."}

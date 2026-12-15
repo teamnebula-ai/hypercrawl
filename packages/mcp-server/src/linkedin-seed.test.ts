@@ -110,7 +110,7 @@ describe("POST /v1/sessions for LinkedIn seeds the tenant's server profile", () 
     const res = await h.post("hc_A", { domain: "linkedin.com", cookies: [LI_AT, JSESSION] });
     expect(res.status).toBe(200);
     expect(res.json).toEqual({ saved: { domain: "linkedin.com", cookieCount: 2, droppedOversized: [], storedIn: "server-linkedin-profile" } });
-    expect(h.launches).toEqual([{ userDataDir: h.profiles.dirFor("A"), proxyUrl: "http://u:p@exit-a:1", headless: false }]);
+    expect(h.launches).toEqual([{ userDataDir: h.profiles.dirFor("A"), proxyUrl: "http://u:p@exit-a:1", headless: false, identity: expect.objectContaining({ id: "A:linkedin.com:vm-profile" }) }]);
     expect(h.jars.get(h.profiles.dirFor("A"))!.map((c) => c.name).sort()).toEqual(["JSESSIONID", "li_at"]);
     await stat(`${h.profiles.dirFor("A")}.exit.json`);
     // The read fallback now works for A.

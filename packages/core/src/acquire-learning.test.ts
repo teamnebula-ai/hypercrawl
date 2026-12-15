@@ -10,6 +10,7 @@ import {
   acquire,
   capabilityKeyOf,
   pathTemplateOf,
+  resolvePathTemplate,
   selectStartTier,
   type LadderRung,
   type RungResult,
@@ -50,6 +51,90 @@ describe("pathTemplateOf", () => {
     expect(a).toEqual({ host: "shop.test", pathTemplate: "/p/:id", path: "/p/1" });
     expect(b?.pathTemplate).toBe(a?.pathTemplate);
     expect(capabilityKeyOf("not a url")).toBeNull();
+  });
+});
+
+describe("pathTemplateOf: single-word slugs (P7.2)", () => {
+  it.each([
+    // A single word under a known collection is an entity slug, like its multi-word siblings.
+    ["/products/shirt", "/products/:slug"],
+    ["/products/mojave", "/products/:slug"],
+    ["/collections/summer/products/mojave", "/collections/summer/products/:slug"],
+    ["/wiki/Paris", "/wiki/:slug"],
+    ["/story/hello", "/story/:slug"],
+    ["/jobs/engineer", "/jobs/:slug"],
+    ["/recipes/chili.html", "/recipes/:slug.html"],
+    // Fixed routes stay literal: top level, under a non-collection, or a known route word.
+    ["/about", "/about"],
+    ["/pricing", "/pricing"],
+    ["/docs/pricing", "/docs/pricing"],
+    ["/company/about", "/company/about"],
+    ["/products/new", "/products/new"],
+    ["/products/search", "/products/search"],
+    ["/blog/archive", "/blog/archive"],
+    ["/v2/products", "/v2/products"],
+    ["/products", "/products"],
+  ])("%s -> %s", (input, want) => {
+    expect(pathTemplateOf(input)).toBe(want);
+  });
+
+  it.each([
+    // Fixed section, facet and account pages under a collection word are routes, not entities.
+    "/company/careers",
+    "/company/team",
+    "/company/press",
+    "/events/calendar",
+    "/jobs/remote",
+    "/products/sale",
+    "/products/men",
+    "/products/women",
+    "/products/clearance",
+    "/user/profile",
+    "/users/settings",
+    "/articles/latest",
+  ])("%s stays literal (review: distinct fixed routes must not collapse)", (input) => {
+    expect(pathTemplateOf(input)).toBe(input);
+  });
+
+  it("single-word and multi-word slugs under one collection share a capability key", () => {
+    expect(capabilityKeyOf("https://shop.test/products/mojave")?.pathTemplate).toBe(
+      capabilityKeyOf("https://shop.test/products/red-shirt")?.pathTemplate,
+    );
+  });
+});
+
+describe("resolvePathTemplate: sibling evidence", () => {
+  it("templates a single-word last segment when the host already has the matching slug template", () => {
+    expect(resolvePathTemplate("/shop/mojave", ["/shop/:slug"])).toBe("/shop/:slug");
+    expect(resolvePathTemplate("https://x.test/shop/mojave?a=1", ["/other", "/shop/:slug"])).toBe("/shop/:slug");
+    expect(resolvePathTemplate("/team/7/shop/mojave", ["/team/:id/shop/:slug"])).toBe("/team/:id/shop/:slug");
+  });
+
+  it("never collapses a fixed route", () => {
+    // Top-level pages have no collection prefix to vouch for them.
+    expect(resolvePathTemplate("/about", ["/:slug"])).toBe("/about");
+    // A known route word stays literal even with a sibling slug template.
+    expect(resolvePathTemplate("/shop/search", ["/shop/:slug"])).toBe("/shop/search");
+    // Different prefix or depth: no evidence.
+    expect(resolvePathTemplate("/docs/pricing", ["/shop/:slug"])).toBe("/docs/pricing");
+    expect(resolvePathTemplate("/shop/mojave/reviews", ["/shop/:slug"])).toBe("/shop/mojave/reviews");
+    // Middle segments are not rewritten from evidence.
+    expect(resolvePathTemplate("/shop/mojave/x-y-z", ["/shop/:slug/:slug"])).toBe("/shop/mojave/:slug");
+  });
+
+  it("never collapses a section or facet page under a slug template (review: over-merging)", () => {
+    for (const w of ["men", "sale", "women", "kids", "clearance", "deals"]) {
+      expect(resolvePathTemplate(`/shop/${w}`, ["/shop/:slug"])).toBe(`/shop/${w}`);
+    }
+  });
+
+  it("a path the host already keeps as its own literal template stays literal", () => {
+    expect(resolvePathTemplate("/shop/lookbook", ["/shop/:slug", "/shop/lookbook"])).toBe("/shop/lookbook");
+  });
+
+  it("is pathTemplateOf when there is no evidence", () => {
+    expect(resolvePathTemplate("/products/blue-widget", [])).toBe("/products/:slug");
+    expect(resolvePathTemplate("/shop/mojave", [])).toBe("/shop/mojave");
   });
 });
 

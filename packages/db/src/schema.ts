@@ -22,6 +22,7 @@ import {
   uuid,
   boolean,
   integer,
+  bigint,
   doublePrecision,
   index,
   unique,
@@ -796,6 +797,49 @@ export const tenantRateBuckets = hypercrawlSchema.table("tenant_rate_buckets", {
   refilledAt: timestamp("refilled_at", { withTimezone: true }).notNull().defaultNow(),
 }, () => [tenantRowPolicy("hc_tenant_rate_buckets")]).enableRLS();
 
+/**
+ * One row per open browser context (rendered fetch, interactive session, agent,
+ * apply or account browser), shared by every replica so the per-tenant context
+ * quota holds across the fleet. A replica renews its rows while the context is
+ * open; a crashed replica's rows stop being renewed and stop counting once
+ * `expires_at` (database clock) passes.
+ */
+export const tenantBrowserContexts = hypercrawlSchema.table("tenant_browser_contexts", {
+  id: uuid("id").primaryKey(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  replica: text("replica").notNull(),
+  kind: text("kind").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_tenant_browser_contexts_live").on(table.tenantId, table.expiresAt),
+  check("tenant_browser_contexts_kind", sql`kind IN ('render', 'session', 'agent', 'apply', 'account')`),
+  tenantRowPolicy("hc_tenant_browser_contexts"),
+]).enableRLS();
+
+/**
+ * One row per idempotency key of a script action (@hypercrawl/scripts, P7.3). The
+ * runtime claims the key (INSERT ... ON CONFLICT DO NOTHING) right before the
+ * script's first irreversible step and settles it afterwards; a repeat key returns
+ * this row instead of acting again. A claim is never released, so a crash leaves
+ * `pending`, which blocks a repeat rather than risking a double post.
+ */
+export const scriptActionReceipts = hypercrawlSchema.table("script_action_receipts", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  idempotencyKey: text("idempotency_key").notNull(),
+  scriptId: text("script_id").notNull(),
+  scriptVersion: integer("script_version").notNull(),
+  status: text("status").notNull().default("pending"),
+  result: jsonb("result"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("uq_script_action_receipts_tenant_key").on(table.tenantId, table.idempotencyKey),
+  check("script_action_receipts_status", sql`status IN ('pending', 'succeeded', 'unverified', 'in_doubt')`),
+  tenantRowPolicy("hc_script_action_receipts"),
+]).enableRLS();
+
 /** Synchronous (non-run) spend per tenant per UTC day, fed by the acquire metric. */
 export const tenantSpendDaily = hypercrawlSchema.table("tenant_spend_daily", {
   tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
@@ -824,3 +868,45 @@ export const mcpSessionOwners = hypercrawlSchema.table("mcp_session_owners", {
 ]).enableRLS();
 
 export type TenantQuotaRow = typeof tenantQuotas.$inferSelect;
+
+// =============================================================================
+// ROUTER REQUEST LOG
+// =============================================================================
+
+/**
+ * Router request log (Phase 7 P7.5, @hypercrawl/router). One row per routed
+ * request: the features the router saw (host, path template, intent, auth
+ * state, page class, UTC hour), the candidate script/route it ran, the outcome
+ * (success, fail, needs_reauthoring) and failure kind, latency and dollars
+ * (metered proxy bytes priced at HYPERCRAWL_PROXY_USD_PER_GB plus model spend).
+ * Router v0/v1 read the newest rows per candidate for (host, template, intent).
+ * Not `request_log`, which is the older per-domain status log.
+ */
+export const routeRequests = hypercrawlSchema.table("route_requests", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: text("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  host: text("host").notNull(),
+  pathTemplate: text("path_template").notNull(),
+  intent: text("intent").notNull(),
+  authState: text("auth_state").notNull(),
+  pageClass: text("page_class"),
+  hour: integer("hour").notNull(),
+  candidateId: text("candidate_id").notNull(),
+  outcome: text("outcome").notNull(),
+  failureKind: text("failure_kind"),
+  latencyMs: integer("latency_ms").notNull(),
+  proxyBytes: bigint("proxy_bytes", { mode: "number" }).notNull().default(0),
+  proxyUsd: doublePrecision("proxy_usd").notNull().default(0),
+  modelUsd: doublePrecision("model_usd").notNull().default(0),
+  usd: doublePrecision("usd").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+}, (table) => [
+  index("idx_route_requests_key").on(table.tenantId, table.host, table.pathTemplate, table.intent, table.candidateId, table.createdAt),
+  check("route_requests_outcome", sql`outcome IN ('success', 'fail', 'needs_reauthoring')`),
+  check("route_requests_auth_state", sql`auth_state IN ('anonymous', 'session', 'account', 'unknown')`),
+  check("route_requests_hour", sql`hour BETWEEN 0 AND 23`),
+  check("route_requests_nonnegative", sql`latency_ms >= 0 AND proxy_bytes >= 0 AND proxy_usd >= 0 AND model_usd >= 0 AND usd >= 0`),
+  tenantRowPolicy("hc_route_requests"),
+]).enableRLS();
+
+export type RouteRequestRow = typeof routeRequests.$inferSelect;

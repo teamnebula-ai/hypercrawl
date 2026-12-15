@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { createClaudeCliClient, createFailoverLlmClient } from "./chain.js";
+import { createFailoverLlmClient } from "./chain.js";
 import { resolveToolgenClient } from "./provider.js";
 
 describe("createFailoverLlmClient", () => {
@@ -18,27 +18,6 @@ describe("createFailoverLlmClient", () => {
       fallback: { complete: vi.fn().mockRejectedValue(new Error("fallback down")) },
     });
     await expect(both.complete("x")).rejects.toThrow("primary down");
-  });
-});
-
-describe("createClaudeCliClient", () => {
-  it("delegates to the exec seam", async () => {
-    const exec = vi.fn().mockResolvedValue("out");
-    expect(await createClaudeCliClient({ exec }).complete("p")).toBe("out");
-    expect(exec).toHaveBeenCalledWith("p");
-  });
-
-  it("forwards cancellation to the CLI execution seam", async () => {
-    const controller = new AbortController();
-    const exec = vi.fn(async (_prompt: string, signal?: AbortSignal) => {
-      if (signal?.aborted) throw signal.reason;
-      return "out";
-    });
-    controller.abort(new Error("stop CLI"));
-
-    await expect(createClaudeCliClient({ exec }).complete("p", controller.signal))
-      .rejects.toThrow("stop CLI");
-    expect(exec).toHaveBeenCalledWith("p", controller.signal);
   });
 });
 

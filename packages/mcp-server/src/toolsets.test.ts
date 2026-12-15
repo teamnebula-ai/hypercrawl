@@ -37,11 +37,11 @@ async function connect(extra: Partial<ServerDeps> & { toolsets?: string } = {}) 
 const textOf = (r: unknown) => ((r as { content: Array<{ text?: string }> }).content[0]?.text ?? "");
 
 describe("parseToolsets", () => {
-  it("defaults to core when unset or blank", () => {
+  it("defaults to the verbs when unset or blank", () => {
     for (const v of [undefined, "", " , "]) {
       const s = parseToolsets(v);
       expect(s.all).toBe(false);
-      expect([...s.names].sort()).toEqual([...TOOLSETS.core!].sort());
+      expect([...s.names].sort()).toEqual([...TOOLSETS.verbs!].sort());
     }
   });
 
@@ -53,13 +53,13 @@ describe("parseToolsets", () => {
     expect(s.unknown).toEqual(["nope"]);
   });
 
-  it("treats all as everything and default as core", () => {
+  it("treats all as everything and default as the verbs", () => {
     expect(parseToolsets("all").all).toBe(true);
-    expect([...parseToolsets("default").names].sort()).toEqual([...TOOLSETS.core!].sort());
+    expect([...parseToolsets("default").names].sort()).toEqual([...TOOLSETS.verbs!].sort());
   });
 
-  it("every Phase 1 tool belongs to some non-core toolset", () => {
-    const members = new Set(Object.entries(TOOLSETS).filter(([k]) => k !== "core").flatMap(([, v]) => v));
+  it("every Phase 1 tool belongs to some non-default toolset", () => {
+    const members = new Set(Object.entries(TOOLSETS).filter(([k]) => k !== "core" && k !== "verbs").flatMap(([, v]) => v));
     expect(phase1.names.filter((n) => !members.has(n))).toEqual([]);
   });
 });
@@ -73,9 +73,8 @@ describe("tool surface", () => {
     delete process.env.HYPERCRAWL_EVALUATE;
   });
 
-  it("lists only the core tools by default", async () => {
-    delete process.env.HYPERCRAWL_TOOLSETS;
-    const { client, close } = await connect();
+  it("lists only the core tools when core is selected", async () => {
+    const { client, close } = await connect({ toolsets: "core" });
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual([
       "hypercrawl_acquire", "hypercrawl_agent", "hypercrawl_auth", "hypercrawl_browser", "hypercrawl_crawl",
@@ -131,7 +130,7 @@ describe("facade routing", () => {
   });
 
   it("re-validates routed arguments with the target schema (egress policy applies)", async () => {
-    const { client, close } = await connect();
+    const { client, close } = await connect({ toolsets: "core" });
     const r = await client.callTool({
       name: "hypercrawl_browser", arguments: { action: "navigate", sessionId: "s", url: "http://169.254.169.254/latest" },
     });
@@ -144,7 +143,7 @@ describe("facade routing", () => {
   });
 
   it("keeps the old single-purpose call shape for same-named facades", async () => {
-    const { client, close } = await connect();
+    const { client, close } = await connect({ toolsets: "core" });
     const run = await client.callTool({ name: "hypercrawl_extract", arguments: { url: "https://example.com/", domain: "example.com", tool: "t" } });
     expect(textOf(run)).toContain("Tool t not found for example.com");
     const list = await client.callTool({ name: "hypercrawl_extract", arguments: { action: "list" } });
@@ -190,7 +189,7 @@ describe("same-named facades stay backwards compatible", () => {
     const sameNamed = FACADES.filter((f) => (seen.get(f.name)?.length ?? 0) > 1);
     expect(sameNamed.map((f) => f.name).sort()).toEqual([
       "hypercrawl_acquire", "hypercrawl_agent", "hypercrawl_crawl", "hypercrawl_data",
-      "hypercrawl_extract", "hypercrawl_platform", "hypercrawl_search",
+      "hypercrawl_extract", "hypercrawl_platform", "hypercrawl_search", "hypercrawl_status",
     ]);
     for (const f of sameNamed) {
       const [legacy, facade] = seen.get(f.name)!;
@@ -248,5 +247,13 @@ describe("explicit tool scopes", () => {
     expect(toolScope("hypercrawl_auth", { action: "bogus" })).toBe("admin");
     expect(toolScope("hypercrawl_browser", { action: "bogus" })).toBe("run");
     expect(toolScope("hypercrawl_runs", {})).toBe("run");
+  });
+});
+
+describe("HYPERCRAWL_TOOLSETS config default", () => {
+  it("matches the runtime default toolset, so docs/CONFIG.md and .env.example tell the truth", async () => {
+    const { ENV_VARS } = await import("@hypercrawl/shared");
+    const { DEFAULT_TOOLSETS } = await import("./toolsets.js");
+    expect(ENV_VARS.HYPERCRAWL_TOOLSETS.default).toBe(DEFAULT_TOOLSETS.join(","));
   });
 });

@@ -21,7 +21,7 @@
  * which the driver now keeps instead of discarding (finding F4).
  */
 
-import type { ElementRef } from "./types.js";
+import type { ElementRef } from "@hypercrawl/browser";
 
 /** A mark's bounding box: top-left corner + size, in CSS pixels. */
 export interface MarkBox {

@@ -1,0 +1,1 @@
+{"url":"https://docs.pay.example/payments/accept-a-payment","needle":"Accept a payment","gold":{"success":true,"relevant":["Build a payment form"]},"note":"Docs site (live corpus miss): the page data lives in an inline window.__INITIAL_STATE__ = {...} assignment, a framework state global the extractor did not know by name."}

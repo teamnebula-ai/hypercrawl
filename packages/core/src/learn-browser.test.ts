@@ -127,3 +127,23 @@ describe("makeSinglePassLearn", () => {
     expect(h.closed).toBe(true);
   });
 });
+
+describe("settle cap", () => {
+  it("defaults the settle cap to 6 s and reads HYPERCRAWL_LEARN_SETTLE_MAX_MS", async () => {
+    const prior = process.env.HYPERCRAWL_LEARN_SETTLE_MAX_MS;
+    try {
+      delete process.env.HYPERCRAWL_LEARN_SETTLE_MAX_MS;
+      const h1 = fakeHandle([]);
+      await makeLearnApi(async () => h1)("https://x.com/p", "n");
+      expect(h1.settle).toHaveBeenCalledWith(6_000);
+
+      process.env.HYPERCRAWL_LEARN_SETTLE_MAX_MS = "3500";
+      const h2 = fakeHandle([]);
+      await makeSinglePassLearn(async () => h2).fetchHtml("https://x.com/p");
+      expect(h2.settle).toHaveBeenCalledWith(3_500);
+    } finally {
+      if (prior === undefined) delete process.env.HYPERCRAWL_LEARN_SETTLE_MAX_MS;
+      else process.env.HYPERCRAWL_LEARN_SETTLE_MAX_MS = prior;
+    }
+  });
+});

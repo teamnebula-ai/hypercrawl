@@ -1,0 +1,1 @@
+{"url":"https://developers.edge.example/workers/","needle":"Edge Workers","gold":{"success":true,"relevant":["deploy instantly"]},"note":"Docs page (live corpus miss): the only JSON-LD is the WebPage node whose headline IS the requested page title; a page-identity match, not boilerplate."}

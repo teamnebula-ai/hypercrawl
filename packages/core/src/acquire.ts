@@ -38,6 +38,7 @@ export type Tier = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type AcquireVia =
   | "api-replay"
   | "hydration"
+  | "text-verified"
   | "markdown"
   | "extract"
   | "agent"
@@ -48,8 +49,9 @@ export type AcquireVia =
 /**
  * What the caller wants from a URL. The success predicate is intent-aware:
  *  - `markdown`  — page text/markdown; the markdown floor IS success.
- *  - `data`      — structured data (API replay / hydration); the markdown floor
- *                  is NOT success. `needle`, when set, must appear in the data.
+ *  - `data`      — structured data (API replay / hydration), or a needle verified
+ *                  in the page's main text (`text-verified`, lower confidence);
+ *                  the bare markdown floor is NOT success. `needle`, when set, must appear in the data.
  *  - `extract`   — extracted fields (learned tool / agent); an empty extraction
  *                  is NOT success. `needle`, when set, must appear in the data.
  *  - `interact`  — drive the page toward `goal`; success = the agent FINISHED
@@ -76,6 +78,11 @@ export interface RungResult {
   data?: unknown;
   /** Page markdown when the rung has it (rung 0/1). */
   markdown?: string;
+  /**
+   * How far to trust the payload, in (0, 1]. Set only by rungs that are not structured
+   * data (`text-verified`); a structured win leaves it unset (implicitly 1).
+   */
+  confidence?: number;
   /** USD cost attributed to THIS rung attempt ($-priced tiers: vision, Apify, proxy). */
   costUsd: number;
   /**
@@ -106,16 +113,26 @@ export interface RungResult {
   captured?: CapturedResponse[];
   /** The page HTML this rung worked from, when it has it (extractor learning). */
   html?: string;
+  /** Which path produced the page: `fetch` (plain GET, no browser) or `render`. Set by the waterfall rung when fetch first is wired. */
+  served?: "fetch" | "render";
   /**
    * A LEARNED artifact (replay template / generated extractor) was tried in this
    * rung. `ok` = the artifact itself produced this rung's data. acquire() folds in
    * the intent verdict, so the caller can verify or demote the artifact.
    */
-  artifact?: { kind: LearnedArtifactKind; ok: boolean };
+  artifact?: { kind: LearnedArtifactKind; ok: boolean; structure?: "reuse" | "heal" | "regenerate" };
+  /**
+   * The rung did not run its method (e.g. a read recipe whose structure check said
+   * regenerate, or whose plain fetch failed): recorded as a `skip` with `reason`,
+   * never as a failure of the rung.
+   */
+  skip?: boolean;
+  /** The answer came from a stored read recipe (Phase 7 read scripts), not the ladder. */
+  route?: "recipe";
 }
 
 /** Kinds of artifacts the learning loop stores per host + path template. */
-export type LearnedArtifactKind = "api" | "extractor";
+export type LearnedArtifactKind = "api" | "extractor" | "recipe";
 
 /**
  * Learning hooks acquire() calls after a rung satisfies the intent. Every hook
@@ -210,7 +227,7 @@ export interface AttemptRecord {
   /** The underlying error message behind `reason` (e.g. the agent's model error). */
   detail?: string;
   /** A learned artifact ran in this attempt; `ok` = it produced data the intent accepted. */
-  artifact?: { kind: LearnedArtifactKind; ok: boolean };
+  artifact?: { kind: LearnedArtifactKind; ok: boolean; structure?: "reuse" | "heal" | "regenerate" };
 }
 
 export interface AcquireOutcome {
@@ -232,8 +249,14 @@ export interface AcquireOutcome {
   via: AcquireVia | "none";
   /** Per-rung ledger (cost attribution + why each rung was accepted/rejected). */
   attempts: AttemptRecord[];
+  /** Present only when the win was below structured-data confidence (`text-verified`). */
+  confidence?: number;
   /** What the win taught the learning loop (present only when learning hooks ran). */
   learned?: { api: boolean; extractor: boolean };
+  /** Which path served the winning page when the waterfall ran with fetch first: `fetch` (no browser) or `render`. */
+  served?: "fetch" | "render";
+  /** `recipe` when a stored read recipe answered (no ladder rung ran). Absent for a ladder answer. */
+  route?: "recipe";
 }
 
 /** Default per-acquire USD cap when the caller sets none. */
@@ -439,8 +462,49 @@ export function succeeded(intent: Intent, r: RungResult): boolean {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Collection words whose NEXT segment, when it is the last one, names one entity
+ * (`/products/mojave`, `/wiki/Paris`): a single word there is a slug, just like
+ * the multi-word slugs of its siblings. Section-like parents (`/news/world`,
+ * `/blog/engineering`, `/shop/men`) are deliberately absent.
+ */
+const COLLECTION_SEGMENTS = new Set([
+  "product", "products", "p", "item", "items", "collections",
+  "wiki", "article", "articles", "story", "stories", "post", "posts", "entry", "entries",
+  "recipe", "recipes", "job", "jobs", "position", "positions", "listing", "listings", "openings",
+  "user", "users", "u", "profile", "profiles", "people", "person", "author", "authors", "member", "members",
+  "company", "companies", "org", "orgs", "repo", "repos", "package", "packages", "tag", "tags", "topic", "topics",
+  "category", "categories", "brand", "brands", "event", "events", "video", "videos", "episode", "episodes",
+  "book", "books", "movie", "movies", "title", "titles", "place", "places", "city", "cities",
+]);
+
+/**
+ * Words that name a fixed ROUTE under a collection, never an entity: they stay
+ * literal even where a slug would be expected (`/products/new`, `/blog/archive`).
+ */
+const ROUTE_WORDS = new Set([
+  "new", "edit", "create", "all", "search", "latest", "popular", "top", "trending", "featured", "index", "list",
+  "archive", "archives", "settings", "admin", "login", "signin", "signup", "register", "logout", "account",
+  "cart", "checkout", "about", "contact", "help", "faq", "pricing", "terms", "privacy", "feed", "rss", "sitemap",
+  "page", "home", "random", "recent", "upcoming", "past", "categories", "tags", "compare",
+  // Section, facet and account pages that sit under collection words (review of P7.2):
+  // `/company/careers`, `/products/sale`, `/shop/men`, `/user/profile` are fixed routes.
+  "careers", "jobs", "team", "press", "media", "news", "blog", "investors", "leadership", "history", "mission",
+  "partners", "customers", "locations", "calendar", "schedule", "map", "remote", "onsite", "hybrid",
+  "fulltime", "parttime", "internships", "profile", "overview", "dashboard", "activity", "followers", "following",
+  "notifications", "messages", "inbox", "favorites", "wishlist", "orders", "billing", "preferences", "security",
+  "reviews", "photos", "gallery", "videos", "sale", "sales", "clearance", "deals", "offers", "outlet", "discounts",
+  "bestsellers", "gifts", "men", "mens", "women", "womens", "kids", "boys", "girls", "baby", "unisex", "shop", "store",
+  "stores", "brands", "collections", "community", "support", "resources", "docs", "events", "subscribe", "members",
+]);
+
+/** Is a bare word a single-word slug: a plain token, not a fixed route word? */
+function isSlugWord(lower: string): boolean {
+  return /^[\p{L}\p{N}]{2,}$/u.test(lower) && !ROUTE_WORDS.has(lower);
+}
+
 /** Normalize one path segment: ids/numbers -> `:id`, slugs -> `:slug`, words kept. */
-function templateSegment(seg: string, isLast: boolean, depth: number): string {
+function templateSegment(seg: string, isLast: boolean, depth: number, prev?: string): string {
   let raw = seg;
   try {
     raw = decodeURIComponent(seg);
@@ -460,6 +524,10 @@ function templateSegment(seg: string, isLast: boolean, depth: number): string {
   // hyphenated leaf under a collection ("/products/blue-widget").
   const joins = (lower.match(/[-_]/g) ?? []).length;
   if (joins >= 2 || lower.length >= 32 || (isLast && depth >= 2 && joins >= 1)) return ":slug" + ext;
+  // A single word as the last segment right under a known collection (`/products/mojave`).
+  if (isLast && depth >= 2 && prev !== undefined && COLLECTION_SEGMENTS.has(prev.toLowerCase()) && isSlugWord(lower)) {
+    return ":slug" + ext;
+  }
   return raw;
 }
 
@@ -482,7 +550,36 @@ export function pathTemplateOf(urlOrPath: string): string {
   }
   const segs = path.split("/").filter((x) => x !== "");
   if (segs.length === 0) return "/";
-  return "/" + segs.map((seg, i) => templateSegment(seg, i === segs.length - 1, segs.length)).join("/");
+  return "/" + segs.map((seg, i) => templateSegment(seg, i === segs.length - 1, segs.length, segs[i - 1])).join("/");
+}
+
+/**
+ * The path template with SIBLING EVIDENCE: `known` are the templates already
+ * stored for this host (capability memory). A single-word last segment that
+ * pathTemplateOf keeps literal becomes `:slug` when the host already has a
+ * template with the same literal prefix ending in `:slug` (`/shop/mojave` next to
+ * a known `/shop/:slug`). Top-level paths and fixed route words never collapse,
+ * and only the last segment is rewritten, so `/about` stays `/about`.
+ */
+export function resolvePathTemplate(urlOrPath: string, known: readonly string[]): string {
+  const own = pathTemplateOf(urlOrPath);
+  const segs = own.split("/").filter((x) => x !== "");
+  if (segs.length < 2) return own;
+  const last = segs[segs.length - 1]!;
+  if (last.startsWith(":")) return own;
+  const ext = /\.[a-z0-9]{2,5}$/i.exec(last)?.[0] ?? "";
+  const base = (ext ? last.slice(0, -ext.length) : last).toLowerCase();
+  let word = base;
+  try {
+    word = decodeURIComponent(base);
+  } catch {
+    // keep the encoded form
+  }
+  if (!isSlugWord(word)) return own;
+  // The host keeps this exact path as its own literal template: it is a fixed route.
+  if (known.includes(own)) return own;
+  const candidate = "/" + [...segs.slice(0, -1), ":slug" + ext].join("/");
+  return known.includes(candidate) ? candidate : own;
 }
 
 /** Capability-memory key of a URL: host (lower-cased, sans www.) + path template. */
@@ -661,6 +758,12 @@ export async function acquire(
       continue;
     }
 
+    // The rung declined to run its method (with a reason): a skip, not a failure.
+    if (r.skip) {
+      attempts.push({ tier: rung.tier, via: "skip", costUsd: 0, slotSeconds: 0, ok: false, reason: r.reason ?? "inapplicable" });
+      continue;
+    }
+
     const slot = r.slotSeconds ?? 0;
     totalUsd += r.costUsd;
     totalSlotSeconds += slot;
@@ -675,7 +778,9 @@ export async function acquire(
       reason: ok ? undefined : (r.reason ?? "intent_not_satisfied"),
       ...(!ok && r.detail ? { detail: r.detail } : {}),
       // A learned artifact is only good when it produced the data AND the intent accepted it.
-      ...(r.artifact ? { artifact: { kind: r.artifact.kind, ok: r.artifact.ok && ok } } : {}),
+      ...(r.artifact
+        ? { artifact: { kind: r.artifact.kind, ok: r.artifact.ok && ok, ...(r.artifact.structure ? { structure: r.artifact.structure } : {}) } }
+        : {}),
     });
 
     if (ok) {
@@ -689,7 +794,10 @@ export async function acquire(
         blocked: false,
         via: r.via,
         attempts,
+        ...(r.confidence !== undefined ? { confidence: r.confidence } : {}),
         ...(learned ? { learned } : {}),
+        ...(r.served ? { served: r.served } : {}),
+        ...(r.route ? { route: r.route } : {}),
       };
     }
 

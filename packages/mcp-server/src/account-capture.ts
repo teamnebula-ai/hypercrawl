@@ -12,8 +12,9 @@
  * on buildBrowserCapture/…All/…RenderHtml so every native seam gets the pool.
  */
 
+import { holdBrowserContext } from "./browser-gate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, PATH_B_BLOCK_RESOURCES, runWithProxyWorkload, withDrivablePage } from "@hypercrawl/core";
+import { accountBrowserIdentity, isLinkedInUrl, LINKEDIN_PROFILE_REQUIRED, PATH_B_BLOCK_RESOURCES, runWithProxyWorkload, withDrivablePage } from "@hypercrawl/core";
 import { assessBlock, isProxyTunnelFailure } from "@hypercrawl/core";
 import {
   captureJsonAfterNavigate,
@@ -181,14 +182,27 @@ async function runOnAccountPage<T>(
 
   try {
     const proxy = proxyFor(session, opts.env);
-    const { page, close } = await runWithProxyWorkload({ feature: "account_capture", reason: "signed_in_account" }, () =>
-      withDrivablePage({
-        proxy,
-        backend: "puppeteer",
-        headless: true,
-        blockResources: [...PATH_B_BLOCK_RESOURCES],
-        storageState: session.storageState,
-      }));
+    // The signed-in browser holds one of the tenant's context slots while open.
+    const releaseSlot = await holdBrowserContext("account", tenantId);
+    let opened: Awaited<ReturnType<typeof withDrivablePage>>;
+    try {
+      opened = await runWithProxyWorkload({ feature: "account_capture", reason: "signed_in_account" }, () =>
+        withDrivablePage({
+          proxy,
+          backend: "puppeteer",
+          headless: true,
+          blockResources: [...PATH_B_BLOCK_RESOURCES],
+          storageState: session.storageState,
+          // The account's own seeded device + geo-matched locale/timezone, the same one
+          // its guided login minted the session in.
+          identity: accountBrowserIdentity({ tenantId, platform, label: session.account.label, env: opts.env ?? process.env }),
+        }));
+    } catch (err) {
+      releaseSlot();
+      throw err;
+    }
+    const page = opened.page;
+    const close = async () => { try { await opened.close(); } finally { releaseSlot(); } };
     const report = await meterPage(page, "protected", navigateUrl);
     try {
       const result = await op(page);

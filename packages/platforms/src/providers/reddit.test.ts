@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { redditProvider, mapListing, mapUserAbout, redditUser } from "./reddit.js";
-import { checkProviderShape, checkResultShape } from "../conformance.js";
+import { checkProviderShape, checkResultShape } from "../test-helpers/conformance.js";
 
 const listing = {
   kind: "Listing",

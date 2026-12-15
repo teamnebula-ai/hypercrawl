@@ -3,6 +3,9 @@
  *
  * - quota correctness: 200 concurrent admissions against a 20-token bucket admit
  *   exactly 20; 20 concurrent session opens against a 3-context limit open 3.
+ * - replica contexts (R5): two replicas on one quota store, 20 concurrent opens of
+ *   every browser kind against a limit of 3 open 3; a crashed replica's slots
+ *   free after the lease.
  * - quota overhead: p50/p95 of one memory-backed admission.
  * - session routing: two HTTP MCP server instances share a session-owner store;
  *   a browser session opened on A is driven through B (forwarded). Reports the
@@ -18,6 +21,7 @@ import { runWithTenant } from "../../packages/mcp-server/src/tenant-context.js";
 import { createStatelessHttpMcpHandler } from "../../packages/cli/src/http-mcp-handler.js";
 import { MemorySessionOwnerStore, trackSessionOwnership } from "../../packages/cli/src/mcp-session-store.js";
 import { createSessionRouter } from "../../packages/cli/src/mcp-session-router.js";
+import { replicaContextQuota } from "../adapters.js";
 import type { SuiteResult } from "../lib/types.js";
 import { percentile, round } from "../lib/util.js";
 
@@ -102,6 +106,11 @@ export async function runScale(): Promise<SuiteResult> {
     await ctxStore.closeAll();
     metrics.quotaCorrect = admitted === 20 && opened === 3 ? 1 : 0;
     cases.push({ id: "quota-concurrency", admitted, expectedAdmitted: 20, opened, expectedOpened: 3 });
+
+    // Browser contexts shared across replicas, every kind, crash reclaimed (R5).
+    const rc = await replicaContextQuota();
+    metrics.replicaContextsCorrect = rc.opened === rc.limit && rc.reclaimedAfterCrash ? 1 : 0;
+    cases.push({ id: "replica-contexts", ...rc });
 
     // Quota overhead per admission (memory backend, limit on).
     const overhead = new TenantQuotas({ defaults: { ...limits, requestsPerMinute: 1e9 } });

@@ -20,14 +20,26 @@ import { learnApiFromCaptured } from "./waterfall.js";
 import { resolveBackend } from "./backend/registry.js";
 import { openPuppeteerRecordingSession } from "./learn-puppeteer.js";
 import type { CapturedRequest } from "./api-replay.js";
+import {
+  SETTLE_DEFAULTS,
+  settleRecordingPage,
+  trackNetworkActivity,
+  type EvaluatingPage,
+  type RequestEmitter,
+  type SettleResult,
+} from "./spa-settle.js";
 
 /** A live recording session: the response recorder plus drive/teardown handles. */
 export interface RecordingHandle {
   recorder: NetworkRecorder;
   /** Navigate the recording page to a URL (and wait for it to load). */
   navigate: (url: string) => Promise<void>;
-  /** Pause to let late XHR/fetch traffic settle into the recorder. */
-  settle: (ms: number) => Promise<void>;
+  /**
+   * Let late XHR/fetch traffic land in the recorder: a bounded SPA settle (network-idle plus
+   * a DOM-quiet window, only when the page looks like an SPA) capped at `maxMs`. Live sessions
+   * report what they did; fakes may resolve to nothing.
+   */
+  settle: (maxMs: number) => Promise<SettleResult | void>;
   /** Capture the rendered HTML of the recording page (the same navigation). */
   content: () => Promise<string>;
   /** Tear down the page/context (and browser when this call launched it). */
@@ -37,8 +49,18 @@ export interface RecordingHandle {
 export type OpenRecordingSession = () => Promise<RecordingHandle>;
 
 export interface LearnApiOptions {
-  /** How long to let network traffic settle after navigation (ms, default 2500). */
+  /**
+   * Cap on the adaptive settle after navigation (ms). Default: HYPERCRAWL_LEARN_SETTLE_MAX_MS,
+   * else 6000. Static pages return at once; only SPAs wait, and never past this.
+   */
   settleMs?: number;
+}
+
+/** The settle cap from HYPERCRAWL_LEARN_SETTLE_MAX_MS (default 6000 ms). */
+export function learnSettleCapMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = (env.HYPERCRAWL_LEARN_SETTLE_MAX_MS ?? "").trim();
+  const n = raw === "" ? NaN : Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : SETTLE_DEFAULTS.maxMs;
 }
 
 /**
@@ -51,12 +73,11 @@ export function makeLearnApi(
   open: OpenRecordingSession,
   opts: LearnApiOptions = {},
 ): (url: string, needle: string) => Promise<CapturedRequest | null> {
-  const settleMs = opts.settleMs ?? 2500;
   return async (url, needle) => {
     const handle = await open();
     try {
       await handle.navigate(url);
-      await handle.settle(settleMs);
+      await handle.settle(opts.settleMs ?? learnSettleCapMs());
       await handle.recorder.stop();
       return await learnApiFromCaptured(handle.recorder.captured, needle);
     } finally {
@@ -66,27 +87,36 @@ export function makeLearnApi(
 }
 
 /**
- * Open a real recording session: a drivable Playwright page with a network
- * recorder attached. Navigation waits for "networkidle" so XHR/fetch APIs have
- * fired by the time the recorder is stopped. `content()` reads the rendered HTML
- * of that same navigation, so one pass yields both the HTML and the data API.
+ * Open a real recording session: a drivable Playwright page with a network recorder and a
+ * request-activity tracker attached before navigation. Navigation waits for "load" (not
+ * "networkidle", which a long poll or beacon never lets fire); the bounded SPA settle then
+ * decides how long late XHR/fetch traffic needs. `content()` reads the rendered HTML of that
+ * same navigation, so one pass yields both the HTML and the data API.
  */
 export async function openBrowserRecordingSession(opts: DrivablePageOptions = {}): Promise<RecordingHandle> {
   const drivable = await withDrivablePage(opts);
-  const recorder: NetworkRecorder = recordApiTraffic(drivable.page as unknown as ResponseEmitter);
+  return recordingHandleFor(drivable.page, drivable.close);
+}
+
+/**
+ * The backend-neutral recording handle over a live page: Playwright and Puppeteer pages both
+ * satisfy the response/request event and `evaluate` surfaces used here.
+ */
+export function recordingHandleFor(page: unknown, close: () => Promise<void>): RecordingHandle {
+  const recorder: NetworkRecorder = recordApiTraffic(page as ResponseEmitter);
+  const tracked = trackNetworkActivity(page as RequestEmitter);
+  const live = page as NavigablePage & EvaluatingPage & { content(): Promise<string> };
   return {
     recorder,
     navigate: async (url) => {
-      await gotoWithFallback(drivable.page as unknown as NavigablePage, url, {
-        waitUntil: "networkidle",
-        timeout: 30_000,
-      });
+      await gotoWithFallback(live, url, { waitUntil: "load", timeout: 30_000 });
     },
-    settle: async (ms) => {
-      await drivable.page.waitForTimeout(ms);
+    settle: (maxMs) => settleRecordingPage(live, tracked.activity, { maxMs }),
+    content: () => live.content(),
+    close: async () => {
+      tracked.detach();
+      await close();
     },
-    content: () => drivable.page.content(),
-    close: drivable.close,
   };
 }
 
@@ -127,14 +157,13 @@ export interface SinglePassLearn {
  * URL (nothing cached) or when the capture didn't carry the needle.
  */
 export function makeSinglePassLearn(open: OpenRecordingSession, opts: LearnApiOptions = {}): SinglePassLearn {
-  const settleMs = opts.settleMs ?? 2500;
   const cache = new Map<string, CapturedResponse[]>();
   return {
     fetchHtml: async (url) => {
       const handle = await open();
       try {
         await handle.navigate(url);
-        await handle.settle(settleMs);
+        await handle.settle(opts.settleMs ?? learnSettleCapMs());
         const html = await handle.content();
         await handle.recorder.stop();
         cache.set(url, handle.recorder.captured);

@@ -166,7 +166,7 @@ describe("CDP egress guard — Playwright context in a launched browser", () => 
     expect(browser.newBrowserCDPSession).not.toHaveBeenCalled();
   });
 
-  it("keeps a persistent-profile context (no Browser handle) on route", async () => {
+  it("keeps a context with no Browser handle and no DevTools endpoint on route", async () => {
     const context = playwrightContext(null);
     await installEgressRouteGuard(context, { allowPrivate: false, resolver });
     expect(egressGuardMechanism(context)).toBe("route");

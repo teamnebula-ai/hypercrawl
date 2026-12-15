@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { runAgent, SCREENSHOT_PLACEHOLDER, SNAPSHOT_PLACEHOLDER } from "./loop.js";
-import { createGuard, defaultAllowActions } from "./guard.js";
+import { createGuard, defaultAllowActions } from "@hypercrawl/browser";
 import type {
   AgentModel,
   AgentMessage,
@@ -23,9 +23,9 @@ import type {
   PageSnapshot,
   ToolCall,
   ToolSpec,
-} from "./types.js";
+} from "@hypercrawl/browser";
 import type { TabInfo } from "@hypercrawl/core";
-import { ALL_TOOL_TYPES, type ToolType } from "./tools.js";
+import { ALL_TOOL_TYPES, type ToolType } from "@hypercrawl/browser";
 import { createHermesAgentModel } from "./model-hermes.js";
 
 // ---------------------------------------------------------------------------

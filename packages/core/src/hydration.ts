@@ -51,6 +51,7 @@ export function extractEmbeddedData(
 
   // Inline assignments + RSC chunks live inside ordinary (often untyped) scripts.
   const rscChunks: string[] = [];
+  const seenWindowNames = new Set<string>();
   $("script").each((_, el) => {
     const body = $(el).text();
     if (!body) return;
@@ -64,6 +65,10 @@ export function extractEmbeddedData(
 
     // 6. RSC stream: self.__next_f.push([1,"...chunk..."]) — surface raw chunks.
     collectRscChunks(body, rscChunks);
+
+    // 6b. Any other `window.<name> = {...}` state global (window.__INITIAL_STATE__,
+    // window.__appData, window.<app> = { STATE_FROM_SERVER: ... }), analytics excluded.
+    collectWindowState(records, body, seenWindowNames);
   });
 
   if (rscChunks.length > 0) {
@@ -93,14 +98,117 @@ export function extractEmbeddedData(
   return records;
 }
 
-// Parse a raw blob and push a record only if it is clean JSON; never throw.
+// Parse a raw blob and push a record only if it is JSON (strict, or after the
+// lenient repair below); never throw.
 function pushParsed(records: EmbeddedDataRecord[], source: string, raw: string): void {
+  const data = parseLenientJson(raw);
+  if (data !== undefined) records.push({ source, data });
+}
+
+/**
+ * JSON.parse, and when that fails, one repair pass for the malformations real
+ * pages ship (CMS-written JSON-LD, hand-built state blobs): raw control
+ * characters inside strings, invalid escapes (`\'`, `\R`), unquoted object keys,
+ * trailing commas and `undefined`. Each repair is unambiguous; anything that
+ * would need a guess (an unescaped quote inside a string) is left to fail.
+ * Returns undefined when the text still is not JSON, so non-JSON never becomes
+ * a record.
+ */
+export function parseLenientJson(raw: string): unknown {
   const text = raw.trim();
-  if (!text) return;
+  if (!text) return undefined;
   try {
-    records.push({ source, data: JSON.parse(text) });
+    return JSON.parse(text);
   } catch {
-    // Not parseable JSON — skip silently.
+    // fall through to the repair pass
+  }
+  if (text[0] !== "{" && text[0] !== "[") return undefined;
+  try {
+    return JSON.parse(repairJson(text));
+  } catch {
+    return undefined;
+  }
+}
+
+const VALID_ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t"]);
+
+function repairJson(text: string): string {
+  let out = "";
+  let inString = false;
+  let lastSignificant = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] as string;
+    if (inString) {
+      if (ch === "\\") {
+        const next = text[i + 1];
+        if (next === undefined) break;
+        if (VALID_ESCAPES.has(next)) { out += ch + next; i++; continue; }
+        if (next === "u" && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) { out += ch; continue; }
+        continue; // invalid escape: drop the backslash, keep the character
+      }
+      if (ch === '"') {
+        // An unescaped quote inside a string is NOT repaired: which quote closes
+        // the string is a guess about the record's structure, so such a blob fails.
+        inString = false;
+        out += ch;
+        lastSignificant = ch;
+        continue;
+      }
+      const code = ch.charCodeAt(0);
+      if (code < 0x20) {
+        out += ch === "\n" ? "\\n" : ch === "\r" ? "\\r" : ch === "\t" ? "\\t" : `\\u${code.toString(16).padStart(4, "0")}`;
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+    if (ch === '"') { inString = true; out += ch; continue; }
+    if (/\s/.test(ch)) { out += ch; continue; }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j] as string)) j++;
+      if (text[j] === "}" || text[j] === "]") continue; // trailing comma
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      const m = /^[A-Za-z_$][\w$]*/.exec(text.slice(i, i + 256));
+      const word = m ? m[0] : ch;
+      let k = i + word.length;
+      while (k < text.length && /\s/.test(text[k] as string)) k++;
+      if ((lastSignificant === "{" || lastSignificant === ",") && text[k] === ":") {
+        out += JSON.stringify(word); // unquoted object key
+      } else if (word === "undefined") {
+        out += "null";
+      } else {
+        out += word;
+      }
+      i += word.length - 1;
+      lastSignificant = "w";
+      continue;
+    }
+    out += ch;
+    lastSignificant = ch;
+  }
+  return out;
+}
+
+// Named framework globals handled above, and analytics / tracking globals that
+// are never page data.
+const NAMED_WINDOW_GLOBALS = new Set(["__APOLLO_STATE__", "__NUXT__", "__remixContext"]);
+const ANALYTICS_GLOBAL = /^(datalayer|gtag|_gaq|ga|_paq|fbq|ttq|_hsq|optimizely|newrelic|nreum|sentry\w*|_sentry\w*)$|analytic|tracking|tracker|telemetry|consent|segment|amplitude|mixpanel|adobe|utag|_satellite/i;
+
+// `window.<name> = <object/array literal | JSON.parse("...")>` for any name not
+// already captured, one record per name (first assignment wins).
+function collectWindowState(records: EmbeddedDataRecord[], body: string, seen: Set<string>): void {
+  const re = /\bwindow\.([A-Za-z_$][\w$]*)\s*=(?!=)\s*/g;
+  for (let m = re.exec(body); m !== null; m = re.exec(body)) {
+    const name = m[1] as string;
+    if (seen.has(name) || NAMED_WINDOW_GLOBALS.has(name) || ANALYTICS_GLOBAL.test(name)) continue;
+    const start = m.index + m[0].length;
+    const literal = sliceBalanced(body, start) ?? decodeJsonParseArg(body, start);
+    if (literal === null) continue;
+    const before = records.length;
+    pushParsed(records, `window.${name}`, literal);
+    if (records.length > before) seen.add(name);
   }
 }
 

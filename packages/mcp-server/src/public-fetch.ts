@@ -4,6 +4,18 @@ import { get as httpsGet } from "node:https";
 import type { RequestOptions } from "node:https";
 import { isIP } from "node:net";
 import { assertAllowedUrlSync, isPublicAddress as isEgressPublicAddress } from "@hypercrawl/core/egress";
+import {
+  DOCUMENT_ACCEPT,
+  DocumentError,
+  documentLimitsFromEnv,
+  documentToHtml,
+  documentsEnabled,
+  extractDocument,
+  isGenericBinaryType,
+  kindFromContentType,
+  kindFromUrl,
+  sniffDocument,
+} from "@hypercrawl/core/documents";
 import { marked } from "marked";
 
 /**
@@ -33,6 +45,34 @@ function publicUrl(raw: string): URL {
 
 interface TextResponse { status: number; location?: string; text: string }
 
+const TEXT_TYPES = /^(text\/(html|plain|xml|markdown)|application\/(xhtml\+xml|xml))\b/i;
+const TEXT_ACCEPT = "text/html,application/xhtml+xml,application/xml,text/xml,text/plain";
+
+/**
+ * A PDF / Office response becomes the same document envelope the MCP crawl path
+ * returns (htmlToMarkdown gives the extraction's markdown), so research reads a
+ * filing or a price list instead of failing on a non-text type. The bytes decide:
+ * a document type carrying HTML is not a document.
+ */
+function documentResponse(url: URL, type: string): boolean {
+  if (!documentsEnabled()) return false;
+  // A named document type, or a generic binary type (octet-stream, or none at all
+  // when the URL's extension names a document): the bytes are sniffed afterwards.
+  return kindFromContentType(type) !== null ||
+    (isGenericBinaryType(type) && (type.trim() !== "" || kindFromUrl(url.href) !== null));
+}
+
+async function documentText(url: URL, bytes: Buffer): Promise<string> {
+  if (!sniffDocument(bytes)) throw new Error("public HTTP did not return readable text (document type without a document)");
+  try {
+    const { extraction, blocks } = await extractDocument(bytes, { limits: documentLimitsFromEnv() });
+    return documentToHtml(extraction, blocks, url.href);
+  } catch (error) {
+    if (error instanceof DocumentError) throw new Error(`public HTTP document could not be read (${error.code}): ${error.message}`);
+    throw error;
+  }
+}
+
 function readText(url: URL, signal: AbortSignal): Promise<TextResponse> {
   return new Promise((resolve, reject) => {
     const get = url.protocol === "https:" ? httpsGet : httpGet;
@@ -53,7 +93,7 @@ function readText(url: URL, signal: AbortSignal): Promise<TextResponse> {
       },
       headers: {
         "User-Agent": "HyperCrawl/0.2 public-company-research",
-        Accept: "text/html,application/xhtml+xml,application/xml,text/xml,text/plain",
+        Accept: documentsEnabled() ? `${TEXT_ACCEPT},${DOCUMENT_ACCEPT.replace(/,\*\/\*;q=0\.5$/, "")};q=0.8` : TEXT_ACCEPT,
         "Accept-Encoding": "identity",
       },
     };
@@ -65,21 +105,27 @@ function readText(url: URL, signal: AbortSignal): Promise<TextResponse> {
         return;
       }
       const type = response.headers["content-type"] ?? "";
-      if (status < 200 || status >= 300 || !/^(text\/(html|plain|xml|markdown)|application\/(xhtml\+xml|xml))\b/i.test(type) ||
+      const isDocument = status >= 200 && status < 300 && !TEXT_TYPES.test(type) && documentResponse(url, type);
+      if (status < 200 || status >= 300 || (!TEXT_TYPES.test(type) && !isDocument) ||
           (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity")) {
         response.resume();
         reject(new Error(`public HTTP did not return readable text (HTTP ${status})`));
         return;
       }
+      const limit = isDocument ? documentLimitsFromEnv().maxBytes : 2 * 1024 * 1024;
       let bytes = 0;
       const chunks: Buffer[] = [];
       response.on("data", (chunk: Buffer) => {
         bytes += chunk.length;
-        if (bytes > 2 * 1024 * 1024) response.destroy(new Error("public HTTP response exceeds size limit"));
+        if (bytes > limit) response.destroy(new Error("public HTTP response exceeds size limit"));
         else chunks.push(chunk);
       });
       response.on("error", reject);
       response.on("end", () => {
+        if (isDocument) {
+          documentText(url, Buffer.concat(chunks)).then((text) => resolve({ status, text }), reject);
+          return;
+        }
         try {
           const text = Buffer.concat(chunks).toString("utf8");
           resolve({ status, text: /^text\/markdown\b/i.test(type) ? marked.parse(text, { async: false }) : text });

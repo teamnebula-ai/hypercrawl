@@ -193,3 +193,73 @@ describe("HYPERCRAWL_BLOCK_DETECTION=legacy", () => {
     expect(isWafAccessDenied(fixture("ok", "news-access-denied"))).toBe(true);
   });
 });
+
+/**
+ * Phase 4 R2: HTTP-200 interstitials and SPA shells from the live corpus (scrubbed,
+ * minimised copies under __fixtures__/blocks/{blocked,ok}/live-*). The synthetic
+ * variants next to each check that the signal is the general one, not the fixture.
+ */
+describe("looksBlocked — HTTP-200 interstitials (live corpus)", () => {
+  const LIVE_BLOCKED: Array<[name: string, reason: RegExp]> = [
+    ["live-captcha-real-user", /^text:verify-real-user|^vendor:captcha-gate/],
+    ["live-akamai-incident-contact", /^structural:akamai:reference/],
+    ["live-fastly-client-challenge", /^structural:fastly:client-challenge|^heading:client challenge/],
+  ];
+  it.each(LIVE_BLOCKED)("%s is blocked at HTTP 200", (name, reason) => {
+    const html = fixture("blocked", name);
+    const a = assessBlock(html, 200);
+    expect(a.blocked).toBe(true);
+    expect(a.reasons.some((r) => reason.test(r))).toBe(true);
+  });
+
+  it.each(["live-spa-root-shell", "live-sveltekit-shell", "live-unsupported-browser"])(
+    "%s is not blocked",
+    (name) => {
+      const html = fixture("ok", name);
+      expect(assessBlock(html, 200)).toEqual({ blocked: false, reasons: [] });
+      expect(looksBlocked(html, 200)).toBe(false);
+    },
+  );
+
+  const flat = (title: string, body: string, head = "") =>
+    `<html><head><title>${title}</title>${head}</head><body>${body}</body></html>`;
+
+  it("reads 'confirm / prove you are a real user / person' as a challenge phrase", () => {
+    expect(looksBlocked(flat("Hold on", "<h1>Please prove you're a real person.</h1>"))).toBe(true);
+    expect(looksBlocked(flat("Security", "<p>Confirm that you are a real user to continue.</p>"))).toBe(true);
+    // The same words in a rich article are a mention.
+    const article = `<html><head><title>Bots</title></head><body><header><a href="/">N</a><a href="/a">A</a><a href="/b">B</a></header><main><h1>How sites ask you to prove you are a real user</h1>${"<p>Long reporting on bot detection and the prompts readers see across the web today.</p>".repeat(25)}</main></body></html>`;
+    expect(looksBlocked(article)).toBe(false);
+  });
+
+  it("blocks a flat page that is only a captcha widget (any vendor), not a form that uses one", () => {
+    const gate = (script: string, widget: string) =>
+      flat("Welcome", `<div class="logo"></div><h1>Almost there</h1>${widget}<script src="${script}" async></script>`);
+    expect(looksBlocked(gate("https://js.hcaptcha.com/1/api.js", '<div class="h-captcha" data-sitekey="x"></div>'))).toBe(true);
+    expect(looksBlocked(gate("https://challenges.cloudflare.com/turnstile/v0/api.js", '<div class="cf-turnstile"></div>'))).toBe(true);
+    expect(looksBlocked(gate("https://www.google.com/recaptcha/api.js", '<div id="c"></div>'))).toBe(true);
+    // A newsletter / sign-up form protected by the same widget is the page itself.
+    const form = flat("Sign up", '<h1>Sign up</h1><form><input type="email" name="e"><div class="h-captcha"></div><button>Join</button></form><script src="https://js.hcaptcha.com/1/api.js"></script>');
+    expect(looksBlocked(form)).toBe(false);
+  });
+
+  it("recognises an Akamai reference id quoted as an incident / reference number", () => {
+    for (const label of ["Incident Number:", "Reference ID:", "Reference #"]) {
+      expect(looksBlocked(flat("Unavailable", `<h1>Sorry</h1><p>${label} 18.9c2a1b17.1712345678.5d6e7f8</p>`), 200)).toBe(true);
+    }
+  });
+
+  it("treats a challenge-path script on a near-empty page as an interstitial, not on a content page", () => {
+    const shell = flat("Loading", `<h1>Loading</h1><div id="msg"></div><script src="/_fs-ch-Zz9Yy8Xx7/script.js"></script>`);
+    expect(looksBlocked(shell, 200)).toBe(true);
+    const content = `<html><head><title>Store</title></head><body><header><a href="/">S</a><a href="/c">C</a><a href="/d">D</a></header><main><h1>Store</h1>${"<p>Real product copy, prices, reviews and specifications of the item for sale.</p>".repeat(20)}</main><script src="/_fs-ch-Zz9Yy8Xx7/script.js"></script></body></html>`;
+    expect(looksBlocked(content, 200)).toBe(false);
+  });
+
+  it("still escalates an anti-bot stub with no publisher metadata or readable copy", () => {
+    expect(looksBlocked("<html><head><title>x</title></head><body><div id='root'></div><script src='/a.js'></script></body></html>", 200)).toBe(true);
+    // Publisher metadata alone does not rescue a page that also shows a challenge.
+    const withMeta = flat("Just a moment...", "<div id='root'></div>", '<meta property="og:title" content="Shop">');
+    expect(looksBlocked(withMeta, 200)).toBe(true);
+  });
+});

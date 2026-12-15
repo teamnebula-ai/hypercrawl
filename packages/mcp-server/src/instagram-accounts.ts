@@ -10,7 +10,7 @@
  */
 
 import type { OrgAccount } from "@hypercrawl/registry";
-import { assignAccountProxy, exitCredentials, LoginLimitError, type PinnedAccount } from "./account-proxy.js";
+import { assignAccountExit, exitCredentials, LoginLimitError, type PinnedAccount } from "./account-proxy.js";
 import { LoginPageHttpError, type LoginStatus } from "./guided-login.js";
 import type { AccountBrowserResult, AccountVerdict } from "./account-browser.js";
 import { healthAfter, igFailure, type IgCode } from "./instagram-web.js";
@@ -110,18 +110,6 @@ export function isInstagramAccountsPath(path: string): boolean {
   return path === PREFIX || path.startsWith(`${PREFIX}/`) || path.startsWith(RECEIPTS);
 }
 
-/** Fill `{country}`, `{region}`, `{city}` in a sticky exit; null geo when it has none. */
-function applyGeo(proxyUrl: string, geo: Record<string, string>): { proxyUrl: string; proxyGeo: Record<string, string> | null } {
-  if (!/\{(country|region|city)\}/.test(proxyUrl)) return { proxyUrl, proxyGeo: null };
-  const used: Record<string, string> = {};
-  const filled = proxyUrl.replace(/\{(country|region|city)\}/g, (_m, part: string) => {
-    const value = geo[part];
-    if (!value) throw new Error(`geo.${part} is required by the configured proxy`);
-    return (used[part] = value.toLowerCase().replace(/[^a-z0-9]/g, ""));
-  });
-  return { proxyUrl: filled, proxyGeo: used };
-}
-
 function view(a: OrgAccount): Record<string, unknown> {
   return {
     accountId: a.id,
@@ -166,16 +154,16 @@ export async function handleInstagramAccounts(req: RestRequest, deps: InstagramA
       geo[k] = v;
     }
     const label = `hs:${org}:${body.externalRef}`;
-    let pinned: ReturnType<typeof applyGeo>;
+    let pinned: ReturnType<typeof assignAccountExit>;
     try {
-      const exit = assignAccountProxy({
-        env: deps.env, tenantId, platform: "instagram", label, existing: await deps.store.listPins(tenantId),
+      // Geo filling (country/region/city) is shared with every platform (core fillProxyGeo).
+      pinned = assignAccountExit({
+        env: deps.env, tenantId, platform: "instagram", label, existing: await deps.store.listPins(tenantId), geo,
       });
-      pinned = applyGeo(exit, geo);
     } catch (err) {
       return fail(err instanceof Error && err.message.startsWith("geo.") ? 400 : 503, (err as Error).message, "PROXY_ERROR");
     }
-    const account = await deps.store.enroll({ tenantId, platform: "instagram", label, externalOrgId: org, proxyUrl: pinned.proxyUrl, proxyGeo: pinned.proxyGeo });
+    const account = await deps.store.enroll({ tenantId, platform: "instagram", label, externalOrgId: org, proxyUrl: pinned.proxyUrl, proxyGeo: pinned.proxyGeo as Record<string, string> | null });
     return { status: 200, json: { accountId: account.id, proxyGeo: pinned.proxyGeo, health: account.health } };
   }
 

@@ -1,0 +1,1 @@
+{"url":"https://www.magazine.example/","needle":"Science and Math News","gold":{"success":true,"relevant":["WebPage"]},"note":"Magazine home (live corpus miss; same shape as Yoast job pages): the WebPage node's name is the requested title plus a ' | Site' suffix."}

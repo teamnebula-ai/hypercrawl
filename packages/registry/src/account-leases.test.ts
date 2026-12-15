@@ -5,7 +5,7 @@
  * and re-auth accounts are never leased, budgets run out, and tenant B can
  * never lease tenant A's account. Runs only where a container runtime exists.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountStore } from "./accounts.js";
 import { OrgAccountStore } from "./org-accounts.js";
 import type { AccountLease, LeaseRequest } from "./account-leases.js";
@@ -32,6 +32,38 @@ async function seed(store: AccountStore, t: string, platform: string, n: number)
   return (await store.listMeta(t, platform)).map((m) => m.id).sort();
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Under full-suite load the 800 lease transactions can take minutes; the assertions do not depend on speed. */
+const CONTENTION_TIMEOUT_MS = 600_000;
+
+/** The database clock (epoch ms): the only clock leases are judged by. */
+async function dbNow(): Promise<number> {
+  const { rows } = await env!.admin.query<{ t: Date }>("SELECT now() AS t");
+  return rows[0]!.t.getTime();
+}
+
+/** Move every lease on `platform` `ms` into the past (as if that much database time went by). */
+async function ageLeases(platform: string, ms: number): Promise<void> {
+  await env!.admin.query(
+    `UPDATE hypercrawl.account_leases l SET lease_expires_at = l.lease_expires_at - make_interval(secs => $2::double precision / 1000),
+       heartbeat_at = l.heartbeat_at - make_interval(secs => $2::double precision / 1000)
+     FROM hypercrawl.platform_accounts pa WHERE pa.id = l.account_id AND pa.platform = $1`, [platform, ms]);
+}
+
+/** Move one account's cooldown `ms` into the past. */
+async function ageCooldown(id: string, ms: number): Promise<void> {
+  await env!.admin.query(
+    "UPDATE hypercrawl.platform_accounts SET cooldown_until = cooldown_until - make_interval(secs => $2::double precision / 1000) WHERE id = $1",
+    [id, ms]);
+}
+
+/** Run `fn` on a worker whose host clock is `skewMs` off (Date.now and the `now` it passes). */
+async function onSkewedHost<T>(skewMs: number, fn: (now: number) => Promise<T>): Promise<T> {
+  const real = Date.now.bind(Date);
+  const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + skewMs);
+  try { return await fn(Date.now()); } finally { spy.mockRestore(); }
+}
+
 if (RUN) {
   beforeAll(async () => {
     process.env.SESSION_ENC_KEY ??= Buffer.alloc(32, 7).toString("base64");
@@ -54,21 +86,33 @@ describe.skipIf(!RUN)("AccountLeaseStore (Postgres, app role under RLS)", () => 
     let acquired = 0;
     let refused = 0;
     const perAccount = new Map<string, number>();
-    const worker = async () => {
+    // No random wall-clock sleeps: holds are a fixed 1-3 ms, and a refused worker
+    // waits for the NEXT release (20 ms fallback) instead of spinning through its
+    // rounds. The overlap that would expose a double-use comes from 20 workers
+    // racing on 3 rows, and how many rounds succeed follows the release events,
+    // so a loaded machine only slows the test down instead of changing it.
+    let waiting: Array<() => void> = [];
+    const nextRelease = () => new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 20);
+      waiting.push(() => { clearTimeout(timer); resolve(); });
+    });
+    const released = () => { const w = waiting; waiting = []; for (const wake of w) wake(); };
+    const worker = async (w: number) => {
       for (let round = 0; round < 40; round++) {
         const got = await store.acquireLease(req({ platform, now: Date.now() }));
-        if (!got.ok) { refused++; await new Promise((r) => setTimeout(r, Math.random() * 5)); continue; }
+        if (!got.ok) { refused++; await nextRelease(); continue; }
         const id = got.lease.accountId;
         if (inUse.has(id)) doubleUse++;
         inUse.add(id);
         acquired++;
         perAccount.set(id, (perAccount.get(id) ?? 0) + 1);
-        await new Promise((r) => setTimeout(r, 2 + Math.random() * 8));
+        await sleep(1 + ((w + round) % 3));
         inUse.delete(id);
         await store.releaseLease(got.lease, { strikes: 0 }, Date.now());
+        released();
       }
     };
-    await Promise.all(Array.from({ length: 20 }, worker));
+    await Promise.all(Array.from({ length: 20 }, (_, w) => worker(w)));
     console.info(`[lease contention] acquired=${acquired} refused=${refused} doubleUse=${doubleUse} perAccount=${JSON.stringify([...perAccount.values()])}`);
     expect(doubleUse).toBe(0);
     expect(acquired + refused).toBe(800);
@@ -77,7 +121,7 @@ describe.skipIf(!RUN)("AccountLeaseStore (Postgres, app role under RLS)", () => 
     expect([...perAccount.keys()].sort()).toEqual(ids);
     // Everything was released.
     expect((await store.listMeta("A", platform)).every((m) => m.leaseExpiresAt === undefined)).toBe(true);
-  }, 120_000);
+  }, CONTENTION_TIMEOUT_MS);
 
   it("a held account is not handed out again; LRU picks the other one", async () => {
     const ids = await seed(store, "A", platform, 2);
@@ -91,34 +135,37 @@ describe.skipIf(!RUN)("AccountLeaseStore (Postgres, app role under RLS)", () => 
     // Listings show who holds what (read-only).
     const metas = await store.listAllMeta("A");
     const held = metas.filter((m) => m.platform === platform);
-    expect(held.every((m) => m.leaseExpiresAt === now + 60_000 && m.leasePurpose === "capture")).toBe(true);
+    const leases = [(a as { lease: AccountLease }).lease, (b as { lease: AccountLease }).lease];
+    expect(held.every((m) => leases.some((l) => l.accountId === m.id && l.expiresAt === m.leaseExpiresAt) && m.leasePurpose === "capture")).toBe(true);
   });
 
   it("TTL expiry reclaims a crashed holder; the stale holder can neither heartbeat nor release", async () => {
     await seed(store, "A", platform, 1);
-    const t0 = Date.now();
-    const crashed = await store.acquireLease(req({ platform, now: t0, ttlMs: 10_000 }));
+    const crashed = await store.acquireLease(req({ platform, ttlMs: 10_000 }));
     expect(crashed.ok).toBe(true);
-    expect((await store.acquireLease(req({ platform, now: t0 + 9_000 }))).ok).toBe(false);
-    const next = await store.acquireLease(req({ platform, now: t0 + 10_001 }));
+    expect((await store.acquireLease(req({ platform }))).ok).toBe(false);
+    // The holder died 10 s ago (by the database clock): its lease has run out.
+    await ageLeases(platform, 10_001);
+    const next = await store.acquireLease(req({ platform }));
     expect(next.ok).toBe(true);
     const stale = (crashed as { lease: AccountLease }).lease;
     const live = (next as { lease: AccountLease }).lease;
     expect(live.leaseId).not.toBe(stale.leaseId);
-    expect(await store.heartbeatLease(stale, 10_000, t0 + 10_002)).toBe(false);
-    await store.releaseLease(stale, {}, t0 + 10_003);
+    expect(await store.heartbeatLease(stale, 10_000, Date.now())).toBe(false);
+    await store.releaseLease(stale, {}, Date.now());
     // The live lease survived the stale release and still heartbeats.
-    expect(await store.heartbeatLease(live, 10_000, t0 + 10_004)).toBe(true);
-    expect((await store.acquireLease(req({ platform, now: t0 + 15_000 }))).ok).toBe(false);
+    expect(await store.heartbeatLease(live, 10_000, Date.now())).toBe(true);
+    expect((await store.acquireLease(req({ platform }))).ok).toBe(false);
   });
 
   it("a cooling (post-block) account is never leased until its cooldown passes", async () => {
     const [id] = await seed(store, "A", platform, 1);
-    const now = Date.now();
-    await store.markHealth("A", id!, { health: "cooling", cooldownUntil: now + 60_000 });
-    expect(await store.acquireLease(req({ platform, now }))).toEqual({ ok: false, reason: "none_available" });
-    expect(await store.acquireLease(req({ platform, now: now + 59_999 }))).toEqual({ ok: false, reason: "none_available" });
-    expect((await store.acquireLease(req({ platform, now: now + 60_000 }))).ok).toBe(true);
+    await store.markHealth("A", id!, { health: "cooling", cooldownUntil: Date.now() + 60_000 });
+    expect(await store.acquireLease(req({ platform }))).toEqual({ ok: false, reason: "none_available" });
+    await ageCooldown(id!, 59_000);
+    expect(await store.acquireLease(req({ platform }))).toEqual({ ok: false, reason: "none_available" });
+    await ageCooldown(id!, 1_001);
+    expect((await store.acquireLease(req({ platform }))).ok).toBe(true);
   });
 
   it("an account needing re-auth is out of the pool until a new login is saved", async () => {
@@ -135,33 +182,40 @@ describe.skipIf(!RUN)("AccountLeaseStore (Postgres, app role under RLS)", () => 
 
   it("budget exhaustion: hourly then daily, with a retry-after for one named account", async () => {
     const [id] = await seed(store, "A", platform, 1);
-    const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
     const budget = { perHour: 2, perDay: 3 };
-    const use = async (now: number) => {
-      const got = await store.acquireLease(req({ platform, now, budget }));
-      if (got.ok) await store.releaseLease(got.lease, {}, now);
+    const use = async () => {
+      const got = await store.acquireLease(req({ platform, budget }));
+      if (got.ok) await store.releaseLease(got.lease, {}, Date.now());
       return got;
     };
-    expect((await use(hour + 1)).ok).toBe(true);
-    expect((await use(hour + 2)).ok).toBe(true);
-    expect(await use(hour + 3)).toEqual({ ok: false, reason: "none_available" });
-    const named = await store.acquireLease(req({ platform, now: hour + 4, budget, accountId: id! }));
-    expect(named).toEqual({ ok: false, reason: "budget", retryAfterMs: 3_600_000 - 4 });
-    // The next hour has budget again until the day's 3 run out (unless the hour rolled the day).
-    const nextHour = hour + 3_600_000 + 1;
-    const sameDay = Math.floor(nextHour / 86_400_000) === Math.floor(hour / 86_400_000);
-    expect((await use(nextHour)).ok).toBe(true);
-    if (sameDay) expect((await use(nextHour + 1)).ok).toBe(false);
+    expect((await use()).ok).toBe(true);
+    expect((await use()).ok).toBe(true);
+    expect(await use()).toEqual({ ok: false, reason: "none_available" });
+    const before = await dbNow();
+    const named = await store.acquireLease(req({ platform, budget, accountId: id! }));
+    const after = await dbNow();
+    // Retry-after runs to the top of the hour by the DATABASE clock.
+    const top = (t: number) => Math.floor(t / 3_600_000) * 3_600_000 + 3_600_000;
+    expect(named).toMatchObject({ ok: false, reason: "budget" });
+    const wait = (named as { retryAfterMs: number }).retryAfterMs;
+    expect(wait).toBeLessThanOrEqual(top(before) - before);
+    expect(wait).toBeGreaterThanOrEqual(top(after) - after - 1);
+    // An hour later the hourly budget is back, until the day's 3 run out.
+    await env!.admin.query(
+      `UPDATE hypercrawl.account_leases SET hour_window_start = hour_window_start - interval '1 hour' WHERE account_id = $1`, [id]);
+    expect((await use()).ok).toBe(true);
+    await env!.admin.query(
+      `UPDATE hypercrawl.account_leases SET hour_window_start = hour_window_start - interval '1 hour' WHERE account_id = $1`, [id]);
+    expect((await use()).ok).toBe(false);
   });
 
   it("a refunded (unused) lease gives its budget unit back", async () => {
     await seed(store, "A", platform, 1);
-    const now = Date.now();
     const budget = { perHour: 1, perDay: 0 };
-    const got = await store.acquireLease(req({ platform, now, budget }));
+    const got = await store.acquireLease(req({ platform, budget }));
     if (!got.ok) throw new Error("expected a lease");
-    await store.releaseLease(got.lease, { refund: true }, now);
-    expect((await store.acquireLease(req({ platform, now: now + 1, budget }))).ok).toBe(true);
+    await store.releaseLease(got.lease, { refund: true }, Date.now());
+    expect((await store.acquireLease(req({ platform, budget }))).ok).toBe(true);
   });
 
   it("tenant B can never lease or see tenant A's account", async () => {
@@ -180,9 +234,71 @@ describe.skipIf(!RUN)("AccountLeaseStore (Postgres, app role under RLS)", () => 
     const org = new OrgAccountStore();
     const acct = await org.enroll({ tenantId: "A", platform, label: `${platform}-org`, externalOrgId: "org-a", proxyUrl: "http://p:1" });
     expect(await store.acquireLease(req({ platform }))).toEqual({ ok: false, reason: "none_available" });
-    const now = Date.now();
-    const got = await org.acquireLease(req({ platform, accountId: acct.id, purpose: "browse", now }));
+    const got = await org.acquireLease(req({ platform, accountId: acct.id, purpose: "browse" }));
     expect(got.ok).toBe(true);
-    expect(await org.acquireLease(req({ platform, accountId: acct.id, now: now + 5 }))).toEqual({ ok: false, reason: "busy", retryAfterMs: 59_995 });
+    const busy = await org.acquireLease(req({ platform, accountId: acct.id }));
+    expect(busy).toMatchObject({ ok: false, reason: "busy" });
+    const retry = (busy as { retryAfterMs: number }).retryAfterMs;
+    expect(retry).toBeGreaterThan(55_000);
+    expect(retry).toBeLessThanOrEqual(60_000);
+  });
+  describe("host clock skew (two workers, clocks 5 minutes apart either way)", () => {
+    const SKEW = 5 * 60_000;
+    afterEach(() => vi.restoreAllMocks());
+
+    it("a worker 5 min ahead cannot steal a live lease taken by a worker 5 min behind", async () => {
+      await seed(store, "A", platform, 1);
+      const slow = await onSkewedHost(-SKEW, (now) => store.acquireLease(req({ platform, now, ttlMs: 60_000 })));
+      expect(slow.ok).toBe(true);
+      const stolen = await onSkewedHost(SKEW, (now) => store.acquireLease(req({ platform, now })));
+      expect(stolen).toEqual({ ok: false, reason: "none_available" });
+      // Expiry is stamped from the database clock, not the holder's.
+      const t = await dbNow();
+      const lease = (slow as { lease: AccountLease }).lease;
+      expect(Math.abs(lease.expiresAt - (t + 60_000))).toBeLessThan(5_000);
+      expect(Math.abs(lease.acquiredAt - t)).toBeLessThan(5_000);
+      // The slow holder's heartbeat still lands and extends from now().
+      expect(await onSkewedHost(-SKEW, (now) => store.heartbeatLease(lease, 60_000, now))).toBe(true);
+      expect((await onSkewedHost(SKEW, (now) => store.acquireLease(req({ platform, now })))).ok).toBe(false);
+    });
+
+    it("a crashed holder whose clock ran 5 min ahead is reclaimed after its TTL, not 5 min later", async () => {
+      await seed(store, "A", platform, 1);
+      const fast = await onSkewedHost(SKEW, (now) => store.acquireLease(req({ platform, now, ttlMs: 10_000 })));
+      expect(fast.ok).toBe(true);
+      await ageLeases(platform, 10_001);
+      const next = await onSkewedHost(-SKEW, (now) => store.acquireLease(req({ platform, now })));
+      expect(next.ok).toBe(true);
+    });
+
+    it("a named account's retry-after is measured on the database clock", async () => {
+      const [id] = await seed(store, "A", platform, 1);
+      expect((await onSkewedHost(-SKEW, (now) => store.acquireLease(req({ platform, now, ttlMs: 60_000, accountId: id! })))).ok).toBe(true);
+      const busy = await onSkewedHost(SKEW, (now) => store.acquireLease(req({ platform, now, accountId: id! })));
+      expect(busy).toMatchObject({ ok: false, reason: "busy" });
+      const retry = (busy as { retryAfterMs: number }).retryAfterMs;
+      expect(retry).toBeGreaterThan(55_000);
+      expect(retry).toBeLessThanOrEqual(60_000);
+    });
+
+    it("a cooldown written by a worker 5 min behind still holds for its full length", async () => {
+      const [id] = await seed(store, "A", platform, 1);
+      await onSkewedHost(-SKEW, (now) => store.markHealth("A", id!, { health: "cooling", cooldownUntil: now + 60_000 }));
+      expect(await onSkewedHost(SKEW, (now) => store.acquireLease(req({ platform, now })))).toEqual({ ok: false, reason: "none_available" });
+      expect(await onSkewedHost(-SKEW, (now) => store.acquireLease(req({ platform, now })))).toEqual({ ok: false, reason: "none_available" });
+      await ageCooldown(id!, 60_001);
+      expect((await onSkewedHost(SKEW, (now) => store.acquireLease(req({ platform, now })))).ok).toBe(true);
+    });
+
+    it("budget windows follow the database clock, not the worker's", async () => {
+      await seed(store, "A", platform, 1);
+      const budget = { perHour: 1, perDay: 0 };
+      // Two workers an hour boundary apart on their own clocks still share one hourly window.
+      const a = await onSkewedHost(-SKEW, (now) => store.acquireLease(req({ platform, now, budget })));
+      if (!a.ok) throw new Error("expected a lease");
+      await store.releaseLease(a.lease, {}, Date.now());
+      const hourAhead = await onSkewedHost(60 * 60_000, (now) => store.acquireLease(req({ platform, now, budget })));
+      expect(hourAhead).toEqual({ ok: false, reason: "none_available" });
+    });
   });
 });

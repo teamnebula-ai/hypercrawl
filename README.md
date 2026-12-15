@@ -1,5 +1,13 @@
 # HyperCrawl
 
+## HyperCrawl 10x upgrade
+
+The default MCP tools now group operations into eight verbs and keep
+`hypercrawl_linkedin_read`. Clients using individual tool names need
+`HYPERCRAWL_TOOLSETS=legacy` or `all`. Model-backed tools require both
+`HYPERCRAWL_LLM=1` and a configured provider. Review migrations 0027–0029
+and tenant policies before rollout. See [usage](docs/USAGE.md) for the new names.
+
 Self-hosted, cookie-aware web-automation engine. Turns any website into callable MCP tools
 (DOM-selector based), runs them headlessly with stealth on our own servers, and pulls live
 auth cookies on-demand from a real logged-in browser. Internal NEB tool — platforms run on

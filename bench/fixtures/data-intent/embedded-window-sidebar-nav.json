@@ -1,0 +1,1 @@
+{"url":"https://docs.framework.example/guide/essentials/reactivity-fundamentals","needle":"Reactivity Fundamentals","gold":{"success":false,"relevant":[]},"note":"Guard (live corpus irrelevant success during R1): a VitePress-style window.__VP_SITE_DATA__ global carries the needle only as a sidebar link label. Site navigation is not page data."}

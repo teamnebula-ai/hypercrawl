@@ -15,8 +15,15 @@ export interface CrawlVideoEnrichment {
 
 export interface EnrichCrawlVideoOpts {
   fetch?: typeof fetch;
-  /** Open a page for frame capture when transcripts are missing. */
-  openFramePage?: (url: string) => Promise<{ page: VideoFramePage; close: () => Promise<void> }>;
+  /**
+   * Open a page for frame capture when transcripts are missing. `signal` is aborted when the
+   * enrichment runs out of time: a page that opens after that should be closed at once.
+   * `timeoutMs` is the time left when the page is asked for.
+   */
+  openFramePage?: (
+    url: string,
+    opts?: { signal?: AbortSignal; timeoutMs?: number },
+  ) => Promise<{ page: VideoFramePage; close: () => Promise<void> }>;
   /** Wall clock for the whole enrichment (transcript + frames). */
   timeoutMs?: number;
   maxFrames?: number;
@@ -80,20 +87,49 @@ export async function enrichCrawlVideo(
   if (transcript && transcript.trim().length >= 20) {
     reason = "transcript";
   } else if (opts.openFramePage && remaining() > 1_000) {
-    try {
-      const targetUrl = primary.kind === "youtube" && primary.videoUrl ? primary.videoUrl : pageUrl;
-      const handle = await opts.openFramePage(targetUrl);
+    // Frames run on a page the site controls, so every await here can hang: opening the page,
+    // reading the player, each screenshot. The whole step is raced against the time left and the
+    // page is closed when time runs out; the frames taken by then are kept.
+    const taken: VideoFrame[] = [];
+    const targetUrl = primary.kind === "youtube" && primary.videoUrl ? primary.videoUrl : pageUrl;
+    let opening: Promise<{ page: VideoFramePage; close: () => Promise<void> }> | undefined;
+    const abort = new AbortController();
+    const capture = (async () => {
+      opening = opts.openFramePage!(targetUrl, { signal: abort.signal, timeoutMs: remaining() });
+      const handle = await opening;
       try {
-        frames = await captureVideoFrames(handle.page, {
+        await captureVideoFrames(handle.page, {
           maxFrames: opts.maxFrames ?? 6,
           selector: primary.kind === "html5" ? primary.selector ?? "video" : undefined,
+          deadlineAt: deadline,
+          onFrame: (f) => taken.push(f),
         });
       } finally {
         await handle.close().catch(() => undefined);
       }
-      reason = frames.length > 0 ? "frames" : "no_transcript_no_frames";
+    })();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outOfTime = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), remaining());
+    });
+    try {
+      const raced = await Promise.race([capture.then(() => "done" as const), outOfTime]);
+      frames = [...taken];
+      if (raced === "timeout") {
+        // Tell the opener we have gone (it closes a page that arrives late), and close the page
+        // whenever it opens, so a capture still waiting on it stops too.
+        abort.abort(new Error("video enrichment out of time"));
+        capture.catch(() => undefined);
+        opening?.then((h) => h.close()).catch(() => undefined);
+        reason = frames.length > 0 ? "frames_partial_timeout" : "frames_timeout";
+      } else {
+        reason = frames.length > 0 ? "frames" : "no_transcript_no_frames";
+      }
     } catch (err) {
+      frames = [...taken];
       reason = err instanceof Error ? `frames_failed:${err.message.slice(0, 120)}` : "frames_failed";
+    } finally {
+      clearTimeout(timer);
     }
   } else {
     reason = transcriptSource === "none" ? "no_transcript_no_frame_capture" : "transcript_short";

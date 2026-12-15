@@ -1,0 +1,1 @@
+{"url":"https://docs.cloud.example/storage/latest/userguide/Welcome.html","needle":"What is Object Storage?","gold":{"success":true,"relevant":["userguide/Welcome.html"]},"note":"Docs page (live corpus miss): the current page is the last BreadcrumbList item and its name is the requested title."}

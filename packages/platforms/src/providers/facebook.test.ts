@@ -8,7 +8,7 @@ import {
   mapFbProfile,
   facebookProvider,
 } from "./facebook.js";
-import { checkProviderShape, checkResultShape } from "../conformance.js";
+import { checkProviderShape, checkResultShape } from "../test-helpers/conformance.js";
 import type { PlatformContext } from "../types.js";
 
 /** A graphql feed payload: nested edges -> story nodes, wrapped a couple ways. */

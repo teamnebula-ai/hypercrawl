@@ -10,9 +10,15 @@
  *   acquire runner clamps each acquire's `maxUsd` to what is left of the day.
  *   Spend = synchronous acquire spend (`hypercrawl.tenant_spend_daily`, fed by the
  *   acquire metric) + the cost of async runs that finished today (`runs.cost_usd`).
- * - browser contexts: counted per replica (a context is a process-local
- *   Chromium handle). Interactive sessions fail fast; rendered fetches wait up to
- *   HYPERCRAWL_QUOTA_CONTEXT_WAIT_MS for a slot.
+ *   Every model-spend path reports through the spend ledger (spend-ledger.ts):
+ *   acquire, agent, apply, toolgen and the SERP judge; agent/apply runs are
+ *   refused once the day is spent and clamped to what is left.
+ * - browser contexts: every kind (render, session, agent, apply, account; see
+ *   browser-gate.ts) holds a lease row in `hypercrawl.tenant_browser_contexts`
+ *   when Postgres backs the store, so the limit is shared by every replica. A
+ *   replica renews its rows every lease/3; a crashed replica's rows stop counting
+ *   after HYPERCRAWL_QUOTA_CONTEXT_LEASE_MS (database clock). Interactive sessions
+ *   fail fast; other kinds wait up to HYPERCRAWL_QUOTA_CONTEXT_WAIT_MS for a slot.
  *
  * A limit of 0 means unlimited. Limits come from env defaults, then the
  * HYPERCRAWL_QUOTA_OVERRIDES JSON, then a `hypercrawl.tenant_quotas` row.
@@ -21,18 +27,23 @@
  * not take the whole service down. The per-acquire `maxUsd` cap still bounds
  * any one call.
  */
+import { routeToolCall } from "./toolsets.js";
 import type { ServerResponse } from "node:http";
+import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { sql } from "drizzle-orm";
 import { withTenantContext, type Db } from "@hypercrawl/db";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import { setBrowserContextGate, type BrowserKind } from "./browser-gate.js";
+import type { SpendSink } from "./spend-ledger.js";
 
 export interface QuotaLimits {
   /** Token refill per minute; 0 = unlimited. */
   requestsPerMinute: number;
   /** Bucket capacity; 0 = same as requestsPerMinute. */
   burst: number;
-  /** Concurrent browser contexts per replica; 0 = unlimited. */
+  /** Concurrent browser contexts per tenant (all replicas, all kinds); 0 = unlimited. */
   maxBrowserContexts: number;
   /** USD per UTC day; 0 = unlimited. */
   usdPerDay: number;
@@ -99,6 +110,9 @@ export function quotaToolResult(error: QuotaExceededError): { content: Array<{ t
 
 export type TokenResult = { ok: true } | { ok: false; retryAfterSec: number };
 
+/** One open browser context, as a lease the holder renews. */
+export interface ContextLease { id: string; replica: string; kind: BrowserKind; ttlMs: number }
+
 export interface QuotaBackend {
   readonly kind: "memory" | "postgres";
   /** Take one token from the tenant's bucket. */
@@ -108,6 +122,13 @@ export interface QuotaBackend {
   recordSpend(tenantId: string, usd: number, day: string): Promise<void>;
   /** Stored per-tenant overrides, or null. */
   overrides(tenantId: string): Promise<Partial<QuotaLimits> | null>;
+  /** Take a context slot if fewer than `limit` live leases exist; false when full. Atomic per tenant. */
+  acquireContextLease(tenantId: string, limit: number, lease: ContextLease): Promise<boolean>;
+  /** Push these leases' expiry `ttlMs` past now. */
+  renewContextLeases(tenantId: string, ids: readonly string[], ttlMs: number): Promise<void>;
+  releaseContextLease(tenantId: string, id: string): Promise<void>;
+  /** Live (unexpired) context leases for the tenant. */
+  countContexts(tenantId: string): Promise<number>;
 }
 
 export class MemoryQuotaBackend implements QuotaBackend {
@@ -141,6 +162,35 @@ export class MemoryQuotaBackend implements QuotaBackend {
 
   async overrides(_tenantId?: string): Promise<Partial<QuotaLimits> | null> {
     return null;
+  }
+
+  private readonly leases = new Map<string, Map<string, number>>();
+  private live(tenantId: string): Map<string, number> {
+    const t = this.now();
+    const m = this.leases.get(tenantId) ?? new Map<string, number>();
+    for (const [id, expires] of m) if (expires <= t) m.delete(id);
+    this.leases.set(tenantId, m);
+    return m;
+  }
+
+  async acquireContextLease(tenantId: string, limit: number, lease: ContextLease): Promise<boolean> {
+    const m = this.live(tenantId);
+    if (limit > 0 && m.size >= limit) return false;
+    m.set(lease.id, this.now() + lease.ttlMs);
+    return true;
+  }
+
+  async renewContextLeases(tenantId: string, ids: readonly string[], ttlMs: number): Promise<void> {
+    const m = this.live(tenantId);
+    for (const id of ids) if (m.has(id)) m.set(id, this.now() + ttlMs);
+  }
+
+  async releaseContextLease(tenantId: string, id: string): Promise<void> {
+    this.leases.get(tenantId)?.delete(id);
+  }
+
+  async countContexts(tenantId: string): Promise<number> {
+    return this.live(tenantId).size;
   }
 }
 
@@ -210,6 +260,49 @@ export class PostgresQuotaBackend implements QuotaBackend {
       return out;
     });
   }
+
+  /**
+   * Count-and-insert under a per-tenant transaction advisory lock, so two
+   * replicas racing for the last slot cannot both take it. Expired leases (a
+   * crashed replica's) are swept first; all times are the database clock.
+   */
+  async acquireContextLease(tenantId: string, limit: number, lease: ContextLease): Promise<boolean> {
+    return this.inTenant(tenantId, (db) => db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`hc_browser_contexts:${tenantId}`}, 0))`);
+      await tx.execute(sql`DELETE FROM hypercrawl.tenant_browser_contexts WHERE tenant_id = ${tenantId} AND expires_at <= now()`);
+      if (limit > 0) {
+        const [row] = rowsOf(await tx.execute(sql`
+          SELECT count(*)::int AS n FROM hypercrawl.tenant_browser_contexts WHERE tenant_id = ${tenantId}`));
+        if (Number(row?.n ?? 0) >= limit) return false;
+      }
+      await tx.execute(sql`
+        INSERT INTO hypercrawl.tenant_browser_contexts (id, tenant_id, replica, kind, expires_at)
+        VALUES (${lease.id}, ${tenantId}, ${lease.replica}, ${lease.kind},
+                now() + make_interval(secs => ${lease.ttlMs / 1000}::double precision))`);
+      return true;
+    }));
+  }
+
+  async renewContextLeases(tenantId: string, ids: readonly string[], ttlMs: number): Promise<void> {
+    if (ids.length === 0) return;
+    await this.inTenant(tenantId, (db) => db.execute(sql`
+      UPDATE hypercrawl.tenant_browser_contexts
+      SET expires_at = now() + make_interval(secs => ${ttlMs / 1000}::double precision)
+      WHERE tenant_id = ${tenantId} AND id IN (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})`));
+  }
+
+  async releaseContextLease(tenantId: string, id: string): Promise<void> {
+    await this.inTenant(tenantId, (db) => db.execute(sql`
+      DELETE FROM hypercrawl.tenant_browser_contexts WHERE tenant_id = ${tenantId} AND id = ${id}::uuid`));
+  }
+
+  async countContexts(tenantId: string): Promise<number> {
+    return this.inTenant(tenantId, async (db) => {
+      const [row] = rowsOf(await db.execute(sql`
+        SELECT count(*)::int AS n FROM hypercrawl.tenant_browser_contexts WHERE tenant_id = ${tenantId} AND expires_at > now()`));
+      return Number(row?.n ?? 0);
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +335,8 @@ export interface QuotaConfig {
   defaults: QuotaLimits;
   overrides: Record<string, Partial<QuotaLimits>>;
   contextWaitMs: number;
+  /** How long an unrenewed context lease counts (a crashed replica's slots free after this). */
+  contextLeaseMs: number;
   store: "auto" | "memory" | "postgres";
 }
 
@@ -267,6 +362,7 @@ export function loadQuotaConfig(env: Env = process.env): QuotaConfig {
     },
     overrides,
     contextWaitMs: nonNegative(env.HYPERCRAWL_QUOTA_CONTEXT_WAIT_MS, 10_000),
+    contextLeaseMs: Math.max(1_000, nonNegative(env.HYPERCRAWL_QUOTA_CONTEXT_LEASE_MS, 60_000)),
     store: store === "memory" || store === "postgres" ? store : "auto",
   };
 }
@@ -282,6 +378,10 @@ export interface TenantQuotasOptions {
   now?: () => number;
   /** How long a waiting context acquire may wait (rendered fetches). */
   contextWaitMs?: number;
+  /** Context lease length; renewed every third of it while the context is open. */
+  contextLeaseMs?: number;
+  /** This replica's name on its lease rows (diagnostic). */
+  replicaId?: string;
   /** How long a tenant's resolved limits are cached. */
   cacheMs?: number;
   /** Storage failures (quota fails open). */
@@ -299,7 +399,11 @@ export class TenantQuotas {
   private readonly cacheMs: number;
   private readonly onError: (error: unknown) => void;
   private readonly cache = new Map<string, { limits: QuotaLimits; until: number }>();
-  private readonly contexts = new Map<string, number>();
+  private readonly contextLeaseMs: number;
+  private readonly replicaId: string;
+  /** Leases this replica holds: lease id -> tenant. */
+  private readonly held = new Map<string, string>();
+  private renewTimer: ReturnType<typeof setInterval> | undefined;
   private readonly waiters = new Map<string, Array<() => void>>();
 
   constructor(opts: TenantQuotasOptions = {}) {
@@ -309,6 +413,8 @@ export class TenantQuotas {
     this.overrides = opts.overrides ?? {};
     this.contextWaitMs = opts.contextWaitMs ?? 10_000;
     this.cacheMs = opts.cacheMs ?? 30_000;
+    this.contextLeaseMs = opts.contextLeaseMs ?? 60_000;
+    this.replicaId = opts.replicaId ?? `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
     let lastLog = 0;
     this.onError = opts.onError ?? ((error) => {
       const t = Date.now();
@@ -393,65 +499,132 @@ export class TenantQuotas {
     try { await this.backend.recordSpend(tenantId, usd, this.day().day); } catch (error) { this.onError(error); }
   }
 
-  activeContexts(tenantId: string): number {
-    return this.contexts.get(tenantId) ?? 0;
+  /** Live browser contexts for the tenant across every replica (0 when the store is down). */
+  async activeContexts(tenantId: string): Promise<number> {
+    try { return await this.backend.countContexts(tenantId); } catch (error) { this.onError(error); return 0; }
   }
 
   /** The refusal a new context would get right now, without taking a slot. */
   async contextsFull(tenantId: string): Promise<QuotaExceededError | null> {
     const { maxBrowserContexts } = await this.limitsFor(tenantId);
-    return maxBrowserContexts > 0 && this.activeContexts(tenantId) >= maxBrowserContexts
+    return maxBrowserContexts > 0 && (await this.activeContexts(tenantId)) >= maxBrowserContexts
       ? new QuotaExceededError("browser_contexts", maxBrowserContexts, 5)
       : null;
   }
 
   /**
    * Take a browser-context slot; the returned function releases it (idempotent).
-   * `wait: true` queues up to contextWaitMs for a slot, else fails fast.
+   * `wait: true` waits up to contextWaitMs for a slot (woken by a local release,
+   * polling for one freed by another replica), else fails fast.
    */
-  async acquireContext(tenantId: string, opts: { wait?: boolean } = {}): Promise<() => void> {
+  async acquireContext(tenantId: string, opts: { wait?: boolean; kind?: BrowserKind } = {}): Promise<() => void> {
     const { maxBrowserContexts: limit } = await this.limitsFor(tenantId);
+    if (limit <= 0) return () => {};
     const deadline = Date.now() + (opts.wait ? this.contextWaitMs : 0);
-    while (limit > 0 && this.activeContexts(tenantId) >= limit) {
+    const lease: ContextLease = { id: randomUUID(), replica: this.replicaId, kind: opts.kind ?? "render", ttlMs: this.contextLeaseMs };
+    for (;;) {
+      let ok: boolean;
+      try {
+        ok = await this.backend.acquireContextLease(tenantId, limit, lease);
+      } catch (error) {
+        this.onError(error);
+        return () => {};
+      }
+      if (ok) break;
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new QuotaExceededError("browser_contexts", limit, 5);
-      await new Promise<void>((resolve) => {
-        const queue = this.waiters.get(tenantId) ?? [];
-        const wake = (): void => { clearTimeout(timer); resolve(); };
-        const timer = setTimeout(() => {
-          const q = this.waiters.get(tenantId);
-          const i = q?.indexOf(wake) ?? -1;
-          if (q && i >= 0) q.splice(i, 1);
-          resolve();
-        }, remaining);
-        timer.unref?.();
-        queue.push(wake);
-        this.waiters.set(tenantId, queue);
-      });
+      await this.waitForSlot(tenantId, Math.min(remaining, this.backend.kind === "postgres" ? 250 : remaining));
     }
-    this.contexts.set(tenantId, this.activeContexts(tenantId) + 1);
+    this.held.set(lease.id, tenantId);
+    this.startRenewing();
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      const n = this.activeContexts(tenantId) - 1;
-      if (n > 0) this.contexts.set(tenantId, n); else this.contexts.delete(tenantId);
-      const q = this.waiters.get(tenantId);
-      const next = q?.shift();
-      if (q && q.length === 0) this.waiters.delete(tenantId);
-      next?.();
+      this.held.delete(lease.id);
+      if (this.held.size === 0) this.stopRenewing();
+      void this.backend.releaseContextLease(tenantId, lease.id)
+        .catch((error: unknown) => this.onError(error))
+        .finally(() => this.wake(tenantId));
     };
   }
 
+  private waitForSlot(tenantId: string, ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const queue = this.waiters.get(tenantId) ?? [];
+      const wake = (): void => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(() => {
+        const q = this.waiters.get(tenantId);
+        const i = q?.indexOf(wake) ?? -1;
+        if (q && i >= 0) q.splice(i, 1);
+        if (q && q.length === 0) this.waiters.delete(tenantId);
+        resolve();
+      }, ms);
+      timer.unref?.();
+      queue.push(wake);
+      this.waiters.set(tenantId, queue);
+    });
+  }
+
+  private wake(tenantId: string): void {
+    const q = this.waiters.get(tenantId);
+    const next = q?.shift();
+    if (q && q.length === 0) this.waiters.delete(tenantId);
+    next?.();
+  }
+
+  private startRenewing(): void {
+    if (this.renewTimer) return;
+    this.renewTimer = setInterval(() => { void this.renewHeld(); }, Math.max(50, Math.floor(this.contextLeaseMs / 3)));
+    this.renewTimer.unref?.();
+  }
+
+  private stopRenewing(): void {
+    if (this.renewTimer) clearInterval(this.renewTimer);
+    this.renewTimer = undefined;
+  }
+
+  private async renewHeld(): Promise<void> {
+    const byTenant = new Map<string, string[]>();
+    for (const [id, tenantId] of this.held) byTenant.set(tenantId, [...(byTenant.get(tenantId) ?? []), id]);
+    await Promise.all([...byTenant].map(([tenantId, ids]) =>
+      this.backend.renewContextLeases(tenantId, ids, this.contextLeaseMs).catch((error: unknown) => this.onError(error))));
+  }
+
+  /**
+   * Stop renewing. `release: true` (default, graceful shutdown) frees every slot
+   * this replica holds; `release: false` just forgets them, as a crashed process
+   * would, and they free once their leases expire.
+   */
+  dispose(opts: { release?: boolean } = {}): void {
+    this.stopRenewing();
+    const held = [...this.held];
+    this.held.clear();
+    if (opts.release === false) return;
+    for (const [id, tenantId] of held) {
+      void this.backend.releaseContextLease(tenantId, id).catch((error: unknown) => this.onError(error));
+    }
+  }
+
   /** Run `fn` holding a context slot (waits for one). */
-  async withContext<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-    const release = await this.acquireContext(tenantId, { wait: true });
+  async withContext<T>(tenantId: string, fn: () => Promise<T>, kind: BrowserKind = "render"): Promise<T> {
+    const release = await this.acquireContext(tenantId, { wait: true, kind });
     try { return await fn(); } finally { release(); }
   }
 }
 
+/** Route every browser kind (browser-gate.ts) through this enforcer's context limit. */
+export function installBrowserContextQuota(quotas: TenantQuotas): void {
+  setBrowserContextGate((kind, tenantId) => quotas.acquireContext(tenantId, { wait: kind !== "session", kind }));
+}
+
+/** The spend-ledger sink that writes each entry to its tenant's daily spend. */
+export function spendSinkFor(quotas: TenantQuotas): SpendSink {
+  return (entry) => quotas.recordSpend(entry.tenantId, entry.usd);
+}
+
 /** Build the process quota enforcer from env. Postgres when DATABASE_URL is set (store=auto). */
-export function createTenantQuotas(env: Env = process.env, opts: Omit<TenantQuotasOptions, "defaults" | "overrides" | "contextWaitMs"> = {}): TenantQuotas {
+export function createTenantQuotas(env: Env = process.env, opts: Omit<TenantQuotasOptions, "defaults" | "overrides" | "contextWaitMs" | "contextLeaseMs"> = {}): TenantQuotas {
   const config = loadQuotaConfig(env);
   const usePg = config.store === "postgres" || (config.store === "auto" && !!env.DATABASE_URL);
   return new TenantQuotas({
@@ -459,6 +632,7 @@ export function createTenantQuotas(env: Env = process.env, opts: Omit<TenantQuot
     defaults: config.defaults,
     overrides: config.overrides,
     contextWaitMs: config.contextWaitMs,
+    contextLeaseMs: config.contextLeaseMs,
     backend: opts.backend ?? (usePg ? new PostgresQuotaBackend() : undefined),
   });
 }
@@ -469,6 +643,12 @@ export function createTenantQuotas(env: Env = process.env, opts: Omit<TenantQuot
 
 interface ToolCall { name: string; args: Record<string, unknown> }
 
+/** A facade/verb call is admitted as the tool it routes to (same rule as the scope gate). */
+function routedCall(name: string, args: Record<string, unknown>): ToolCall {
+  const route = routeToolCall(name, args);
+  return route && "tool" in route ? { name: route.tool, args: route.args } : { name, args };
+}
+
 function toolCalls(body: unknown): ToolCall[] {
   const messages = Array.isArray(body) ? body : [body];
   const calls: ToolCall[] = [];
@@ -477,7 +657,7 @@ function toolCalls(body: unknown): ToolCall[] {
     const params = (m as { params?: { name?: unknown; arguments?: unknown } }).params;
     if (typeof params?.name !== "string") continue;
     const args = params.arguments && typeof params.arguments === "object" ? params.arguments as Record<string, unknown> : {};
-    calls.push({ name: params.name, args });
+    calls.push({ name: params.name, args }, routedCall(params.name, args));
   }
   return calls;
 }
@@ -575,7 +755,7 @@ export function limitBrowserSessions<S extends SessionStoreLike>(store: S, quota
   const close = store.close.bind(store);
   const slots = new Map<string, () => void>();
   store.open = (async (opts: unknown, tenantId = "local", ...rest: unknown[]) => {
-    const release = await quotas.acquireContext(tenantId);
+    const release = await quotas.acquireContext(tenantId, { kind: "session" });
     try {
       const id = await open(opts, tenantId, ...rest);
       slots.set(id, release);

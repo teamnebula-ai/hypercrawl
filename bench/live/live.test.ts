@@ -6,6 +6,22 @@ import { parseList } from "../capture.js";
 import { applyOverride } from "./label.js";
 
 describe("scrubText", () => {
+  it("keeps JSON string escapes valid around redacted e-mail addresses and mailto links", () => {
+    const blob = JSON.stringify({ html: '<a href="mailto:jane.doe@corp.example">us</a>' }) +
+      '\n{"content":"at \\u003c/span\\u003ejane.doe@corp.example\\u003c/span\\u003e"}';
+    const out = scrubText(blob);
+    expect(out).not.toContain("jane.doe");
+    for (const line of out.split("\n")) expect(() => JSON.parse(line)).not.toThrow();
+    expect(JSON.parse(out.split("\n")[1]!).content).toBe("at </span>REDACTED@example.invalid</span>");
+  });
+
+  it("keeps the JSON escape before a closing quote when redacting a credential parameter", () => {
+    const blob = JSON.stringify({ code: 'success_url="https://shop.example/ok?session_id=abc123def"' });
+    const out = scrubText(blob);
+    expect(out).not.toContain("abc123def");
+    expect(JSON.parse(out).code).toBe('success_url="https://shop.example/ok?session_id=REDACTED"');
+  });
+
   it("redacts e-mail addresses and mailto links but keeps retina asset names", () => {
     const out = scrubText('<a href="mailto:jane.doe@corp.example">jane.doe@corp.example</a> <img src="/logo@2x.png">');
     expect(out).not.toContain("jane.doe");

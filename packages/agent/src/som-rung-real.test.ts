@@ -7,7 +7,7 @@ import {
   type SomVisionTransport,
 } from "./som-rung-real.js";
 import type { SomRungPage } from "./som-rung.js";
-import type { ElementRef } from "./types.js";
+import type { ElementRef } from "@hypercrawl/browser";
 
 /** A raw Anthropic message with a single tool_use block. */
 function toolUseMsg(name: string, input: unknown) {

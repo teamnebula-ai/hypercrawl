@@ -1,4 +1,4 @@
-import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, createSerpRelevanceJudgeFromEnv, shouldRetryForJev, type SerpRelevanceJudge } from "@hypercrawl/core";
+import { isLinkedInUrl, isLinkedInDomain, assertNoLinkedInStorageState, LINKEDIN_PROFILE_REQUIRED, createSerpRelevanceJudgeFromEnv, shouldRetryForJev, pageDeadlineAt, type SerpRelevanceJudge } from "@hypercrawl/core";
 /**
  * rest-wiring — build the REST façade's operations from the server deps, and the
  * OpenAPI document it serves. Keeps createRestFacade decoupled from the engine:
@@ -14,7 +14,6 @@ import { processSessionNoticeStore } from "./ops-tools.js";
 import type { CleanupStatus } from "./profile-cleanup.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import {
-  withDrivablePage,
   htmlToMarkdown,
   getSerpProvider,
   serpLooksBlocked,
@@ -46,7 +45,8 @@ import {
 import { selectAccount, type PoolAccount } from "@hypercrawl/platforms";
 import { AccountStore, InstagramReceiptStore, OrgAccountStore } from "@hypercrawl/registry";
 import { handleInstagramAccounts, type OrgAccountStoreLike } from "./instagram-accounts.js";
-import { withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
+import { openPinnedAccountBrowser, withAccountBrowser, type AccountBrowserDeps } from "./account-browser.js";
+import { ledgerSpend } from "./spend-ledger.js";
 import type { ReceiptStoreLike } from "./instagram-actions.js";
 import { readViewerResult, healthAfter } from "./instagram-web.js";
 import type { Browse } from "./instagram-executors.js";
@@ -838,8 +838,8 @@ export function buildRestFacadeDeps(
     },
     lock: (key, fn) => org().withLock(key, fn),
     // Exactly the account's exit: no resolveNativeProxy, so no shared fallback.
-    open: async ({ proxy, storageState }) => {
-      const { page, close } = await withDrivablePage({ proxy, backend: "puppeteer", headless: true, storageState });
+    open: async (o) => {
+      const { page, close } = await openPinnedAccountBrowser(o);
       return { page, close, cookies: () => pageCookies(page) };
     },
   };
@@ -927,8 +927,8 @@ export function buildRestFacadeDeps(
         const fetchStarted = performance.now();
         html = await fetchCrawlHtml(deps.fetchHtml, url, {
           ...(waitUntil ? { waitUntil } : {}),
-          // null: no page clock. A number: one deadline for this page.
-          deadlineAt: budgetMs === null || budgetMs === undefined ? null : Date.now() + budgetMs,
+          // The caller's budget, else the default page budget; null only when that is set to 0.
+          deadlineAt: pageDeadlineAt(budgetMs),
         });
         fetchMs = elapsedMilliseconds(fetchStarted, performance.now());
       } catch (err) {
@@ -936,7 +936,7 @@ export function buildRestFacadeDeps(
         recordDataPathResult("crawl", false, envelope.error);
         return { url, blocked: true, ...envelope, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: 0 } };
       }
-      const bodyProblem = classifyCrawlBody(html);
+      const bodyProblem = classifyCrawlBody(html, { url });
       const { crawlWithVideoEnrichment } = await import("./crawl-video.js");
       const enriched = format === "html"
         ? null
@@ -968,12 +968,13 @@ export function buildRestFacadeDeps(
       await deps.registry.recordRequest(deps.tenantId, new URL(url).hostname, "ok").catch(() => {});
       const convertStarted = performance.now();
       if (format === "html") {
-        return { url, html, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
+        return { url, html, pageClass: "content" as const, timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) } };
       }
       const markdown = enriched?.markdown ?? htmlToMarkdown(html);
       return {
         url,
         markdown,
+        pageClass: "content" as const,
         ...(enriched?.video ? { video: enriched.video } : {}),
         timings: { totalMs: elapsedMilliseconds(started, performance.now()), fetchMs, convertMs: elapsedMilliseconds(convertStarted, performance.now()) },
       };
@@ -1391,6 +1392,7 @@ export function buildRestFacadeDeps(
         if (results.length > 0) {
           if (serpRelevanceJudge) {
             const relevance = await serpRelevanceJudge.assess(query, results, Math.min(3_000, engineBudget()));
+            ledgerSpend(deps.recordSpend, "serp_judge", deps.tenantId, relevance.costUsd);
             if (shouldRetryForJev(relevance)) {
               blocked.push(id);
               continue;

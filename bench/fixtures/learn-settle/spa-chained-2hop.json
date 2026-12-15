@@ -1,0 +1,33 @@
+{
+  "kind": "spa",
+  "note": "Next.js: config fetch (1.2 s), 1 s of client work, then the items fetch needs its token",
+  "dataUrl": "/api/items",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 10,
+      "markers": [
+        "next"
+      ]
+    },
+    {
+      "at": 3750,
+      "textLength": 2500,
+      "markers": [
+        "next"
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "at": 0,
+      "url": "/api/config",
+      "duration": 1200
+    },
+    {
+      "at": 2200,
+      "url": "/api/items",
+      "duration": 1500
+    }
+  ]
+}

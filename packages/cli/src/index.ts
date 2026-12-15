@@ -3,14 +3,14 @@ import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./n
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedDocument, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
-import { egressRefusal, buildServerDeps, createServer, createHttpRequestServerFactory, defaultExecuteApplication, compactApplyResult, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { egressRefusal, buildServerDeps, createServer, createHttpRequestServerFactory, buildApplyConfig, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { verifyImportedLogin } from "./verify-import.js";
 import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore, getSessions, markProfileSeeded, markSessionFailed } from "@hypercrawl/registry";
 import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
 import { CookieSchema, startBridgeServer, type Cookie } from "@hypercrawl/bridge";
 import { agentCmd, buildServeOptions, cookiesSyncCmd, crawlCmd, doctor, extractCmd, generateCmd, importCmd, jobsCmd, toolsCmd } from "./commands.js";
 import type { CrawlAction } from "@hypercrawl/core";
-import { isToolType, type ToolType } from "@hypercrawl/agent";
+import { isToolType, type ToolType } from "@hypercrawl/browser";
 import { authDelete, authList, authLoad, authSave, cookiesToStorageState, markSessionProfile, MAX_COOKIE_BYTES, pullCookiesViaBridge, pushSessionRemote, storeSessionCookies } from "./session.js";
 import { runPersistentBrowser } from "./persistent-browser.js";
 import { doctorCmd } from "./doctor.js";
@@ -37,7 +37,7 @@ import { HttpBodyOwner, HttpBodyError } from "./http-body-owner.js";
 import { closeDb, closeAppDb } from "@hypercrawl/db";
 import { createGuidedLoginStore, handleLiveRequest } from "@hypercrawl/mcp-server";
 import { buildProfileCrawler, createSiteProfiles, createProfileCleanup, siteProfileRoot, createLinkedInVmProfiles, linkedInProfileRoot } from "@hypercrawl/mcp-server";
-import { createTenantQuotas, limitBrowserSessions, quotaGatedTransport, admitRest, sendQuotaExceeded } from "@hypercrawl/mcp-server";
+import { createTenantQuotas, installBrowserContextQuota, isQuotaExceeded, limitBrowserSessions, quotaGatedTransport, admitRest, runApplyWithBudget, sendQuotaExceeded, spendSinkFor } from "@hypercrawl/mcp-server";
 import { createSessionOwnerStore, trackSessionOwnership } from "./mcp-session-store.js";
 import { createSessionRouter } from "./mcp-session-router.js";
 import { createMcpQuotaGate } from "./http-quota-gate.js";
@@ -434,6 +434,10 @@ async function main(): Promise<void> {
       // Per-tenant quotas (requests/min, browser contexts, USD/day); all off unless configured.
       const quotas = createTenantQuotas(process.env);
       limitBrowserSessions(browserStore, quotas);
+      // Agent, apply and account browsers take the same per-tenant context slots.
+      installBrowserContextQuota(quotas);
+      // Graceful stop frees this replica's context leases (a crash frees them by expiry).
+      lifetime.afterDrain(async () => { quotas.dispose(); });
       // On the VM, seed authed contexts from Secret Manager sessions when a project
       // is configured. No project -> plain (unauthed) fetch. A missing session for a
       // domain falls back to a plain fetch rather than failing the whole crawl.
@@ -553,12 +557,13 @@ async function main(): Promise<void> {
         doctor: async () => (await doctor(process.env)).split("\n"),
       });
       serveDeps.browserSessions = browserStore;
-      // Daily spend: every acquire's cost lands in the tenant's ledger, and each
-      // acquire's maxUsd is clamped to what is left of the day.
+      // Daily spend: every model-spend path (acquire, agent, apply, toolgen, SERP
+      // judge) reports to the tenant's ledger through recordSpend, and acquire /
+      // agent / apply runs are clamped to what is left of the day.
       serveDeps.emitAcquireMetric = (record) => {
         console.error(`[hypercrawl:metric] ${JSON.stringify(record)}`);
-        void quotas.recordSpend(serveTenant(), record.costUsd);
       };
+      serveDeps.recordSpend = spendSinkFor(quotas);
       serveDeps.spendBudget = () => quotas.remainingUsd(serveTenant());
       // Guided login saves into the tenant that started it, captured at start.
       // A REST login for one org-dedicated account (accountId) writes that row,
@@ -571,7 +576,9 @@ async function main(): Promise<void> {
           platform, label, ...(proxyUrl ? { proxyUrl } : {}), pullCookies: async () => cookies,
         }).then(() => undefined),
         // Existing pins, so an account keeps its exit and accounts spread across exits.
-        (tenantId) => new AccountStore().listAllMeta(tenantId));
+        (tenantId) => new AccountStore().listAllMeta(tenantId),
+        // An org account's stored exit geo: its login browser speaks that geo's locale/timezone.
+        (tenantId, accountId) => new OrgAccountStore().get(tenantId, accountId).then((a) => a?.proxyGeo ?? null));
       serveDeps.guidedLogin = guidedLogin;
       lifetime.afterDrain(() => guidedLogin.closeAll());
       // Build each job's recovery/acquisition dependencies inside its claimed tenant.
@@ -880,13 +887,22 @@ async function main(): Promise<void> {
                   sendJson(res, 400, { error: applyRefusal });
                   return;
                 }
-                const result = await defaultExecuteApplication(
-                  buildApplyConfig(input as Parameters<typeof buildApplyConfig>[0]),
-                );
+                // Daily spend cap, an "apply" browser-context slot and the spend ledger,
+                // shared with the hypercrawl_apply tool; confirm is threaded verbatim.
+                const applyTenant = caller.tenantId ?? serveTenant();
+                const payload = await runApplyWithBudget({
+                  tenantId: applyTenant,
+                  spendBudget: () => quotas.remainingUsd(applyTenant),
+                  recordSpend: serveDeps.recordSpend,
+                }, input as Parameters<typeof buildApplyConfig>[0]);
                 res.statusCode = 200;
                 res.setHeader("content-type", "application/json");
-                res.end(JSON.stringify(compactApplyResult(result)));
+                res.end(JSON.stringify(payload));
               } catch (err) {
+                if (isQuotaExceeded(err)) {
+                  sendQuotaExceeded(res, err);
+                  return;
+                }
                 if (!res.headersSent) {
                   res.statusCode = err instanceof HttpBodyError ? err.status : 500;
                   res.setHeader("content-type", "application/json");

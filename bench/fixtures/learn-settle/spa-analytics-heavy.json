@@ -1,0 +1,35 @@
+{
+  "kind": "spa",
+  "note": "React SSR page with full content and beacons every 250 ms; a client fetch at 2 s after 1.2 s of total quiet (known miss: nothing on the page says it is unfinished)",
+  "dataUrl": "/api/related",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 3000,
+      "markers": [
+        "react"
+      ]
+    },
+    {
+      "at": 2650,
+      "textLength": 3600,
+      "markers": [
+        "react"
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "at": 0,
+      "url": "/collect",
+      "duration": 20,
+      "every": 250,
+      "until": 20000
+    },
+    {
+      "at": 2000,
+      "url": "/api/related",
+      "duration": 600
+    }
+  ]
+}

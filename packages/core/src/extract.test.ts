@@ -9,6 +9,7 @@ import {
   isExtractResultUsable,
 } from "./extract.js";
 import { computeFingerprint, fingerprintString } from "./heal.js";
+import { stampStructure } from "./dom-structure.js";
 import type { SelectorsMeta, Template, ToolDef } from "@hypercrawl/shared";
 
 const tool: ToolDef = {
@@ -277,5 +278,37 @@ describe("isExtractResultUsable", () => {
     expect(isExtractResultUsable({ fields: { a: ["1"] }, misses: ["b"], healed: {} })).toBe(true);
     expect(isExtractResultUsable({ fields: { a: [] }, misses: [], healed: {} })).toBe(false);
     expect(isExtractResultUsable({ fields: {}, misses: [], healed: {} })).toBe(false);
+  });
+});
+
+describe("runExtractTool: structure reuse decision (advisory)", () => {
+  const pageHtml = (extra = "") =>
+    `<body><main id="m"><ul>${"<li><h3 class=\"title\">T</h3><div><span>a</span><span data-author>x</span></div></li>".repeat(2)}</ul>${extra}</main><footer><p>f</p></footer></body>`;
+  const stamped = stampStructure(tool, pageHtml());
+
+  it("reports reuse when the structure is unchanged and runs the tool as before", () => {
+    const r = runExtractTool(stamped, pageHtml().replace(/>T</g, ">New<"));
+    expect(r.structure?.decision).toBe("reuse");
+    expect(r.fields.title).toEqual(["New", "New"]);
+  });
+
+  it("leaves legacy tools (no stored structure) exactly as before: no structure key", () => {
+    const r = runExtractTool(tool, html);
+    expect("structure" in r).toBe(false);
+    expect(r.fields.title).toEqual(["First Post", "Second"]);
+  });
+
+  it("reports regenerate for a rebuilt page; the tool still runs and its fields miss", () => {
+    const rebuilt = `<body><div id="app"><table><tbody>${"<tr><td>a</td><td>b</td></tr>".repeat(4)}</tbody></table><form><label>q<input type="text"/></label><button type="submit">Go</button></form></div></body>`;
+    const r = runExtractTool(stamped, rebuilt);
+    expect(r.structure?.decision).toBe("regenerate");
+    expect(r.misses.sort()).toEqual(["author", "title"]);
+    expect(isExtractResultUsable(r)).toBe(false);
+  });
+
+  it("ignores the stored structure when disabled", () => {
+    const r = runExtractTool(stamped, pageHtml(), { structureReuse: false });
+    expect("structure" in r).toBe(false);
+    expect(r.fields.title).toEqual(["T", "T"]);
   });
 });

@@ -10,7 +10,7 @@
  * - larger-than-body lines become headings, bullet/number prefixes become lists,
  *   and close lines merge into paragraphs (de-hyphenated);
  * - each page starts with a `[page N]` marker; image-only pages are reported as
- *   scanned (no OCR).
+ *   scanned; their text comes from OCR only when OCR is on (see ocr.ts).
  */
 import type { DocBlock } from "./blocks.js";
 import type { RawPdf, RawPdfItem, RawPdfPage } from "./pdf-raw.js";
@@ -208,7 +208,14 @@ export interface PdfLayout {
   scannedPages: number[];
 }
 
-export function layoutPdf(raw: RawPdf): PdfLayout {
+/** OCR text -> paragraphs (blank lines split paragraphs; single newlines join lines). */
+function ocrBlocks(text: string): DocBlock[] {
+  return text.split(/\n\s*\n/).map((p) => p.split("\n").map((l) => l.trim()).filter(Boolean).join(" "))
+    .filter(Boolean).map((t) => ({ type: "paragraph", text: t }));
+}
+
+/** Lay out pages; `ocrText` (page -> recognised text) fills image-only pages. */
+export function layoutPdf(raw: RawPdf, ocrText: Map<number, string> = new Map()): PdfLayout {
   const perPage = raw.pages.map(orderedLines);
   const bodyH = median(perPage.flat().flatMap((l) => Array(Math.max(1, Math.round(l.segments.reduce((a, s) => a + s.text.length, 0) / 20))).fill(l.h) as number[]));
   const blocks: DocBlock[] = [];
@@ -219,6 +226,11 @@ export function layoutPdf(raw: RawPdf): PdfLayout {
     blocks.push({ type: "page", label: `page ${idx + 1}` });
     if (chars < 10 && page.images > 0) {
       scannedPages.push(idx + 1);
+      const ocr = ocrText.get(idx + 1);
+      if (ocr !== undefined && ocr.trim()) {
+        blocks.push({ type: "note", text: "Text recovered by OCR (image-only page)" }, ...ocrBlocks(ocr));
+        return;
+      }
       blocks.push({ type: "paragraph", text: "(image-only page: no extractable text; OCR not performed)" });
       return;
     }

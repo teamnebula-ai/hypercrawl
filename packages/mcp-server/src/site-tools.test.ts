@@ -934,6 +934,40 @@ describe("crawl envelope (TMN-1813)", () => {
     ).toBe("UNREACHABLE");
   });
 
+  it("classifies a short 'something went wrong on our end' server-error page as retryable UNREACHABLE, not content (Phase 7 live dev)", () => {
+    // Hand-written minimal shape of a retailer's 503 page: the message lives only in image alt text.
+    const err = `<html><head><title>Sorry! Something went wrong!</title></head><body>
+      <a href="/ref=cs_503_logo"><img src="/error/logo.png" alt="Shop"></a>
+      <a href="/ref=cs_503_link"><img src="/error/500_503.png" alt="Sorry! Something went wrong on our end. Please go back and try again or go to the home page."></a>
+      <a href="/dogs"><img src="/error/dog.jpg" alt="Dogs of the shop"></a></body></html>`;
+    const env = classifyCrawlBody(err);
+    expect(env?.code).toBe("UNREACHABLE");
+    expect(env?.retryable).toBe(true);
+    // A 5xx status on a short page reads the same way.
+    expect(classifyCrawlBody("<html><body><p>Temporarily unavailable.</p></body></html>", { status: 503 })?.code).toBe("UNREACHABLE");
+  });
+
+  it("keeps a short 200-status article about a 5xx error as content (review: '502 Bad Gateway' how-to)", () => {
+    const article = `<html><head><title>Fixing 502 Bad Gateway in nginx</title></head><body><article><h1>Fixing 502 Bad Gateway in nginx</h1><p>${"If nginx returns 502 bad gateway, check the upstream. ".repeat(18)}</p></article></body></html>`;
+    expect(classifyCrawlBody(article, { status: 200 })?.code).not.toBe("UNREACHABLE");
+    expect(classifyCrawlBody(article)?.code).not.toBe("UNREACHABLE");
+  });
+
+  it("does not read a server-error marker that only sits in a script", () => {
+    const page = `<html><head><title>Docs</title><script>window.__I18N__={"err":"Something went wrong on our end. Please try again."}</script></head><body><h1>Docs</h1><p>Welcome to the docs. Read the getting started guide to set up your first project.</p></body></html>`;
+    expect(classifyCrawlBody(page, { status: 200 })?.code).not.toBe("UNREACHABLE");
+  });
+
+  it("still reads a bare proxy error page (no status) as UNREACHABLE", () => {
+    const page = `<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>`;
+    expect(classifyCrawlBody(page)?.code).toBe("UNREACHABLE");
+  });
+
+  it("keeps a long article that mentions server errors as content", () => {
+    const para = "<p>" + "Engineers traced the internal server error to a bad deploy and something went wrong on our end, the postmortem says. ".repeat(6) + "</p>";
+    expect(classifyCrawlBody(`<html><body><h1>Outage postmortem</h1>${para}${para}${para}${para}</body></html>`)).toBeUndefined();
+  });
+
   it("classifies Akamai access-denied bodies as BLOCKED_403, not usable markdown (#230)", () => {
     const akamai = `# Access Denied
 
@@ -1033,6 +1067,29 @@ https://errors.edgesuite.net/18.753d117.1793694842.357da2ff`;
     }, "https://spa.test", { deadlineAt: 55_000, now: () => t });
     expect(waits).toEqual([undefined]);
     expect(classifyCrawlBody(html)?.code).toBe("EMPTY");
+  });
+
+  it("fetchCrawlHtml does not repeat a render that already spent its time (F2)", async () => {
+    const waits: Array<string | undefined> = [];
+    let t = 0;
+    await fetchCrawlHtml(async (_url, opts) => {
+      waits.push(opts?.waitUntil);
+      t += 12_000; // a challenge wait plus navigation: a second identical render will not fare better
+      return "<html><body><div id='__next'></div></body></html>";
+    }, "https://spa.test", { deadlineAt: 55_000, now: () => t });
+    expect(waits).toEqual([undefined]);
+  });
+
+  it("fetchCrawlHtml does not retry an empty body that is a bot-block page (F2)", async () => {
+    const waits: Array<string | undefined> = [];
+    const dataDome =
+      '<html><head><title>x</title></head><body><script>var dd={"cid":"x","host":"geo.captcha-delivery.com"}</script>' +
+      '<script src="https://ct.captcha-delivery.com/c.js"></script></body></html>';
+    await fetchCrawlHtml(async (_url, opts) => {
+      waits.push(opts?.waitUntil);
+      return dataDome;
+    }, "https://blocked.test", { deadlineAt: 55_000, now: () => 0 });
+    expect(waits).toEqual([undefined]);
   });
 
   it("fetchCrawlHtml does not retry when waitUntil is explicit", async () => {

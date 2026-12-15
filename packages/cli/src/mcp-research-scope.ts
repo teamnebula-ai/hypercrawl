@@ -1,3 +1,5 @@
+import { routeToolCall } from "@hypercrawl/mcp-server";
+
 /** Exact MCP operations for scoped keys; public generation requires its own write permission. */
 const researchTools = new Map([
   ["hypercrawl_generate_public", { permission: "generate_public", args: new Set(["url"]) }],
@@ -12,6 +14,9 @@ const researchTools = new Map([
     "query", "context", "provider", "maxResults", "maxAttempts", "scrape", "backend", "headless",
   ]) }],
 ]);
+
+/** Verb arguments that only select the route (read mode/public, data action/public, ...). */
+const ROUTE_KEYS = new Set(["action", "mode", "public"]);
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -34,19 +39,34 @@ export function permitsResearchRequest(permissions: string[], method: string | u
       return true;
     case "tools/call": {
       if (!record(body.params) || typeof body.params.name !== "string") return false;
-      const tool = researchTools.get(body.params.name);
-      if (!tool || !permissions.includes(tool.permission)) return false;
-      const args = body.params.arguments ?? {};
-      if (!record(args) || body.params.arguments === null) return false;
+      const raw = body.params.arguments ?? {};
+      if (!record(raw) || body.params.arguments === null) return false;
+      let name = body.params.name;
+      let args: Record<string, unknown> = raw;
+      let tool = researchTools.get(name);
+      if (!tool) {
+        // A verb (facade) is admitted per routed tool: the routed call must be a
+        // research operation, and every argument the caller sent must be one that
+        // operation allows (or a route selector), so nothing is silently dropped.
+        const route = routeToolCall(name, raw);
+        if (!route || !("tool" in route)) return false;
+        tool = researchTools.get(route.tool);
+        if (!tool) return false;
+        const allowed = tool.args;
+        if (Object.keys(raw).some((key) => !allowed.has(key) && !ROUTE_KEYS.has(key))) return false;
+        name = route.tool;
+        args = route.args;
+      }
+      if (!permissions.includes(tool.permission)) return false;
       if (Object.keys(args).some((key) => !tool.args.has(key))) return false;
       // data intent enters the acquisition/agent ladder; tracking writes a
       // persistent baseline. Neither is included in read-only site research.
-      if (body.params.name === "hypercrawl_crawl_site") {
+      if (name === "hypercrawl_crawl_site") {
         if (args.intent !== undefined && args.intent !== "markdown") return false;
         if (args.track !== undefined && args.track !== false) return false;
       }
       // Capturing search-result pages also requires the page-read permission.
-      if (body.params.name === "hypercrawl_search" && args.scrape === true && !permissions.includes("crawl")) return false;
+      if (name === "hypercrawl_search" && args.scrape === true && !permissions.includes("crawl")) return false;
       return true;
     }
     default:

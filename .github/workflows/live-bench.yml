@@ -1,0 +1,78 @@
+name: Live benchmark (weekly)
+
+# Weekly real-world benchmark run: the live smoke suite (real network, a handful of
+# public URLs) plus, when the captured corpus is available on the runner, the blind
+# live corpus suite; then the static results page is generated from the bench JSON
+# and uploaded as an artifact. Nothing is committed or published.
+#
+# Needs no secrets. The raw corpus is gitignored, so on a hosted runner the corpus
+# suite reports "skipped" and the run still succeeds. To include it, run on a runner
+# that has the corpus and set the repo variables BENCH_CORPUS_DIR (absolute path to a
+# directory with manifest.json + raw/) and LIVE_BENCH_RUNNER (runner label). LLM
+# extraction is measured only if the optional ANTHROPIC_API_KEY secret exists;
+# otherwise it is reported as "not measured".
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: live-bench
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  live-bench:
+    name: live-bench
+    # Honor the repository runner pool unless a corpus runner is configured.
+    runs-on: ${{ vars.LIVE_BENCH_RUNNER || vars.CI_RUNNER_LABEL || fromJSON('["self-hosted","nebos-spot"]') }}
+    timeout-minutes: 30
+    env:
+      BENCH_LIVE: "1"
+      BENCH_CORPUS_DIR: ${{ vars.BENCH_CORPUS_DIR }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Detect corpus
+        id: corpus
+        run: |
+          dir="${BENCH_CORPUS_DIR:-bench/corpus}"
+          if [ -f "$dir/manifest.json" ] && ls "$dir"/raw/*.json >/dev/null 2>&1; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "Corpus found in $dir"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Live corpus snapshots absent ($dir/raw is gitignored); the live corpus suite is skipped, live-smoke still runs."
+          fi
+
+      - name: Live smoke suite
+        run: npm run bench -- --suite live-smoke --label weekly-live-smoke
+
+      - name: Live corpus suite
+        if: steps.corpus.outputs.present == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: npm run bench -- --suite live --label weekly-live
+
+      - name: Results page
+        run: |
+          mkdir -p bench/report/out
+          npm run bench:report -- --out bench/report/out/index.html --md bench/report/out/benchmark.md
+
+      - name: Upload results page
+        if: always()
+        uses: actions/upload-artifact@v4 # same reference as codeql.yml
+        with:
+          name: live-bench-${{ github.run_id }}
+          path: |
+            bench/report/out/
+            bench/results/weekly-live*.json
+          if-no-files-found: warn
+          retention-days: 90

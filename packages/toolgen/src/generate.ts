@@ -7,12 +7,25 @@ import {
   type Template,
   type ToolDef,
 } from "@hypercrawl/shared";
-import { probePage, type PageProbe } from "@hypercrawl/core";
+import { probePage, stampStructure, type PageProbe } from "@hypercrawl/core";
 import { z } from "zod";
 import { buildPrompt, buildRepairPrompt, type SelectorFailure } from "./prompt.js";
 
 export interface LlmClient {
   complete(prompt: string, signal?: AbortSignal): Promise<string>;
+  /**
+   * Metered variant: the text plus what the completion cost in USD. Clients
+   * that pay per token (Anthropic) implement it; free local legs need not.
+   */
+  completeWithUsage?(prompt: string, signal?: AbortSignal): Promise<{ text: string; usdCost: number }>;
+}
+
+/** One completion, reporting its cost through `onUsdCost` when the client meters usage. */
+async function ask(llm: LlmClient, prompt: string, input: GenerateInput): Promise<string> {
+  if (!llm.completeWithUsage) return llm.complete(prompt, input.signal);
+  const { text, usdCost } = await llm.completeWithUsage(prompt, input.signal);
+  if (usdCost > 0) input.onUsdCost?.(usdCost);
+  return text;
 }
 
 export interface GenerateInput {
@@ -24,6 +37,8 @@ export interface GenerateInput {
   // LLM is asked for exactly these; missing ones go through the repair round
   // and unrequested extract fields are dropped.
   fields?: string[];
+  /** Called with each paid completion's USD cost (the daily spend ledger). */
+  onUsdCost?: (usd: number) => void;
 }
 
 function stripFences(s: string): string {
@@ -254,7 +269,7 @@ async function validateAndRepair(
   if (failures.length > 0) {
     let repairs = new Map<string, SelectorSet>();
     try {
-      const raw = await llm.complete(buildRepairPrompt(input.url, input.html, failures), input.signal);
+      const raw = await ask(llm, buildRepairPrompt(input.url, input.html, failures), input);
       repairs = parseRepairs(raw);
     } catch (err) {
       // Cancellation propagates; any other repair failure just leaves the
@@ -290,7 +305,7 @@ export async function generateTemplate(input: GenerateInput, llm: LlmClient): Pr
   const url_pattern = `${u.hostname}${u.pathname}`;
   const now = input.now ?? new Date().toISOString();
 
-  const raw = await llm.complete(buildPrompt(input.url, input.html, input.fields), input.signal);
+  const raw = await ask(llm, buildPrompt(input.url, input.html, input.fields), input);
   const parsed: unknown = parseLlmToolsPayload(raw);
 
   // Prefer strict schema validation. When recovery returned a mixed list (complete
@@ -316,10 +331,10 @@ export async function generateTemplate(input: GenerateInput, llm: LlmClient): Pr
     throw new Error("toolgen: no generated selector matched the page (after one repair round)");
   }
 
-  const stampedTools: ToolDef[] = validated.map((t) => ({
-    ...t,
-    _ghost_meta: { ...t._ghost_meta, domain, url_pattern, generated_at: now },
-  }));
+  const stampedTools: ToolDef[] = validated.map((t) =>
+    // Remember the page structure the selectors were generated on (revisit reuse check).
+    stampStructure({ ...t, _ghost_meta: { ...t._ghost_meta, domain, url_pattern, generated_at: now } }, input.html),
+  );
   return TemplateSchema.parse({
     domain, url_pattern, template_version: "1.0.0", version: 1, hit_count: 0,
     created_at: now, updated_at: now, tools: stampedTools,

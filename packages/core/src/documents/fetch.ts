@@ -7,7 +7,8 @@
  * fetched under the egress policy, extracted, and returned as a document envelope
  * (see html.ts) that the crawl and acquire pipelines already understand.
  */
-import { egressFetch } from "../egress.js";
+import { assertAllowedUrl, egressFetch } from "../egress.js";
+import { logProxyBodyUsage } from "../proxy-usage.js";
 import { kindFromUrl, sniffDocument } from "./detect.js";
 import { documentLimitsFromEnv, extractDocument } from "./extract.js";
 import { documentToHtml } from "./html.js";
@@ -22,16 +23,73 @@ export interface FetchedBytes {
   bytes: Uint8Array;
 }
 
-export type DocumentFetcher = (url: string, opts: { maxBytes: number; timeoutMs: number; signal?: AbortSignal }) => Promise<FetchedBytes>;
+export interface DocumentFetchOptions {
+  maxBytes: number;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  /** Send through this HTTP(S)/SOCKS5 proxy URL: the one the page render would have used. */
+  proxy?: string;
+}
 
-const ACCEPT = "application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document," +
+export type DocumentFetcher = (url: string, opts: DocumentFetchOptions) => Promise<FetchedBytes>;
+
+export const DOCUMENT_ACCEPT = "application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document," +
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet," +
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation,*/*;q=0.5";
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation," +
+  "application/msword,application/vnd.ms-excel,application/vnd.ms-powerpoint,*/*;q=0.5";
+const UA = "Mozilla/5.0 (compatible; HyperCrawl)";
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
-/** GET a URL under the egress policy, streaming at most `maxBytes` (TOO_LARGE past it). */
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const dispatchers = new Map<string, any>();
+
+/**
+ * GET through a proxy (undici ProxyAgent / Socks5ProxyAgent). The proxy resolves
+ * the target, so the connection cannot be pinned like egressFetch does; instead
+ * every hop, redirects included, is checked against the egress policy (DNS
+ * included) before the request is sent, exactly as the browser's route guard does
+ * for a proxied page.
+ */
+async function proxiedFetch(url: string, proxy: string, signal: AbortSignal): Promise<Response> {
+  const undici: any = await import("undici");
+  let dispatcher = dispatchers.get(proxy);
+  if (!dispatcher) {
+    dispatcher = /^socks5h?:/i.test(proxy) ? new undici.Socks5ProxyAgent(proxy) : new undici.ProxyAgent(proxy);
+    if (dispatchers.size > 32) dispatchers.clear();
+    dispatchers.set(proxy, dispatcher);
+  }
+  let current = new URL(url);
+  for (let hop = 0; hop <= 5; hop++) {
+    await assertAllowedUrl(current);
+    const res: Response = await undici.fetch(current.href, {
+      dispatcher,
+      redirect: "manual",
+      signal,
+      headers: { accept: DOCUMENT_ACCEPT, "user-agent": UA },
+    });
+    const location = res.headers.get("location");
+    if (!REDIRECTS.has(res.status) || !location) {
+      Object.defineProperty(res, "url", { value: current.href });
+      return res;
+    }
+    await res.body?.cancel().catch(() => {});
+    current = new URL(location, current);
+    if (current.protocol !== "http:" && current.protocol !== "https:") throw new TypeError(`redirect to ${current.protocol} refused`);
+  }
+  throw new TypeError(`fetch failed: more than 5 redirects from ${url}`);
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+/**
+ * GET a URL under the egress policy, streaming at most `maxBytes` (TOO_LARGE past
+ * it). With `proxy`, the request goes through that proxy (the residential rung of
+ * the escalation ladder passes its proxy here, as it does to the page renderer).
+ */
 export const fetchDocumentBytes: DocumentFetcher = async (url, opts) => {
   const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(opts.timeoutMs)]) : AbortSignal.timeout(opts.timeoutMs);
-  const res = await egressFetch(url, { headers: { accept: ACCEPT, "user-agent": "Mozilla/5.0 (compatible; HyperCrawl)" }, signal });
+  const res = opts.proxy
+    ? await proxiedFetch(url, opts.proxy, signal)
+    : await egressFetch(url, { headers: { accept: DOCUMENT_ACCEPT, "user-agent": UA }, signal });
   const contentType = res.headers.get("content-type") ?? "";
   const declared = Number(res.headers.get("content-length") ?? NaN);
   if (Number.isFinite(declared) && declared > opts.maxBytes) {
@@ -53,7 +111,9 @@ export const fetchDocumentBytes: DocumentFetcher = async (url, opts) => {
       chunks.push(value);
     }
   }
-  return { url: res.url || url, status: res.status, contentType, bytes: Buffer.concat(chunks) };
+  const bytes = Buffer.concat(chunks);
+  if (opts.proxy) logProxyBodyUsage({ proxyUrl: opts.proxy, url, body: null, bytes: bytes.length });
+  return { url: res.url || url, status: res.status, contentType, bytes };
 };
 
 /** HYPERCRAWL_DOCUMENTS=0 turns document routing off. */
@@ -89,7 +149,7 @@ export interface DocumentRoutingOptions {
  * a page) or the fetch itself failed. Throws DocumentError when it IS a document
  * that cannot be extracted (too large, encrypted, corrupt, parse timeout).
  */
-export async function fetchDocumentHtml(url: string, opts: DocumentRoutingOptions & { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<string | null> {
+export async function fetchDocumentHtml(url: string, opts: DocumentRoutingOptions & { timeoutMs?: number; signal?: AbortSignal; proxy?: string } = {}): Promise<string | null> {
   const lim = { ...documentLimitsFromEnv(opts.env), ...opts.limits };
   const fetchBytes = opts.fetchBytes ?? fetchDocumentBytes;
   let got: FetchedBytes;
@@ -98,6 +158,7 @@ export async function fetchDocumentHtml(url: string, opts: DocumentRoutingOption
       maxBytes: lim.maxBytes,
       timeoutMs: Math.min(opts.timeoutMs ?? lim.timeoutMs, lim.timeoutMs),
       ...(opts.signal ? { signal: opts.signal } : {}),
+      ...(opts.proxy ? { proxy: opts.proxy } : {}),
     });
   } catch (err) {
     if (err instanceof DocumentError) throw err;
@@ -118,7 +179,7 @@ export async function fetchDocumentHtml(url: string, opts: DocumentRoutingOption
   return documentToHtml(extraction, blocks, got.url);
 }
 
-type RenderOpts = { timeoutMs?: number; signal?: AbortSignal } | undefined;
+type RenderOpts = { timeoutMs?: number; signal?: AbortSignal; proxy?: string } | undefined;
 
 /**
  * Wrap an HTML renderer with document routing:
@@ -137,6 +198,8 @@ export function withDocumentRouting<O extends RenderOpts>(
       ...opts,
       ...(ropts?.timeoutMs !== undefined ? { timeoutMs: ropts.timeoutMs } : {}),
       ...(ropts?.signal ? { signal: ropts.signal } : {}),
+      // The page's proxy (e.g. the residential rung): the document goes the same way.
+      ...(ropts?.proxy ? { proxy: ropts.proxy } : {}),
     };
     if (kindFromUrl(url)) {
       const doc = await fetchDocumentHtml(url, docOpts);

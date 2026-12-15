@@ -6,6 +6,7 @@ import { healSelector, computeFingerprint, fingerprintString, type HealInput, ty
 import { htmlToMarkdown } from "./markdown.js";
 import { extractEmbeddedData, type EmbeddedDataRecord } from "./hydration.js";
 import { detectFramework, type Framework, type DataHint } from "./framework.js";
+import { reuseDecision, structureReuseEnabled, toolSelectors, type ReuseDecisionKind } from "./dom-structure.js";
 
 // A field whose stored selector broke but was recovered by the heal cascade.
 export interface HealedField {
@@ -32,12 +33,19 @@ export interface ExtractResult {
   // empty instead of guessed (low confidence, or a non-unique match for a
   // single-value field). Optional so older cached results still type-check.
   abstained?: Record<string, AbstainedField>;
+  // Present only when the tool carries a stored structure fingerprint and the
+  // structure check ran: what the page's structure said about reusing the tool.
+  // Advisory: the tool runs regardless.
+  structure?: { decision: ReuseDecisionKind; similarity: number; reason: string };
 }
 
 export interface ExtractOptions {
   // Minimum heal confidence required to fill a field (0..1). Defaults to
   // HYPERCRAWL_HEAL_MIN_CONFIDENCE, else 0.7. 0 disables the floor.
   minHealConfidence?: number;
+  // Consult the tool's stored structure fingerprint before running it. Defaults to
+  // HYPERCRAWL_STRUCTURE_REUSE (on); false = always run the tool, as before.
+  structureReuse?: boolean;
 }
 
 export const DEFAULT_HEAL_MIN_CONFIDENCE = 0.7;
@@ -109,6 +117,26 @@ function healInputFromSet(set: SelectorSet): HealInput {
 }
 
 export function runExtractTool(tool: ToolDef, html: string, opts: ExtractOptions = {}): ExtractResult {
+  // Structure check first (cheap, no parse5 tree): a tool stored with a fingerprint gets a
+  // reuse / heal / regenerate decision that rides along in the result. It is advisory: the tool
+  // always runs (the heal cascade can rescue a restyled page that scores "regenerate"), and
+  // callers use the decision to skip verification (reuse) or go straight to regeneration.
+  // Old tools have no fingerprint and take exactly the path below.
+  let structure: ExtractResult["structure"];
+  const stored = "structure" in tool._ghost_meta ? tool._ghost_meta.structure : undefined;
+  if (stored && (opts.structureReuse ?? structureReuseEnabled())) {
+    try {
+      const d = reuseDecision(stored, html, toolSelectors(tool));
+      structure = { decision: d.decision, similarity: Number(d.similarity.toFixed(3)), reason: d.reason };
+    } catch {
+      structure = undefined; // never let the check break extraction
+    }
+  }
+  const result = runSelectors(tool, html, opts);
+  return structure ? { ...result, structure } : result;
+}
+
+function runSelectors(tool: ToolDef, html: string, opts: ExtractOptions): ExtractResult {
   const $ = cheerio.load(html);
   const fields: Record<string, string[]> = {};
   const misses: string[] = [];

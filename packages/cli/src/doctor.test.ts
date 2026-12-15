@@ -14,7 +14,7 @@ function status(report: Awaited<ReturnType<typeof runDoctor>>, id: string) {
 
 describe("doctor", () => {
   it("passes a minimal local setup with warnings only", async () => {
-    const report = await runDoctor({ ANTHROPIC_API_KEY: "sk-test-123", HYPERCRAWL_BRIDGE_TOKEN: "b".repeat(32) }, healthy);
+    const report = await runDoctor({ HYPERCRAWL_LLM: "1", ANTHROPIC_API_KEY: "sk-test-123", HYPERCRAWL_BRIDGE_TOKEN: "b".repeat(32) }, healthy);
     expect(report.ok).toBe(true);
     expect(status(report, "node")).toBe("pass");
     expect(status(report, "browser")).toBe("pass");
@@ -59,6 +59,7 @@ describe("doctor", () => {
       HYPERCRAWL_PROXIES: "http://u:proxy-pass@proxy.invalid:1",
       HYPERCRAWL_LLM_PROVIDER: "auto",
       HERMES_LLM_URL: "https://hermes.invalid",
+      HYPERCRAWL_LLM: "1", // so the model checks that print key lengths run
     };
     const { output } = await doctorCmd(env, {}, healthy);
     const { output: json } = await doctorCmd(env, { json: true }, healthy);
@@ -82,7 +83,7 @@ describe("doctor", () => {
   });
 
   it("fails OAuth without its prerequisites and hermes without a URL", async () => {
-    const report = await runDoctor({ HYPERCRAWL_OAUTH_ENABLED: "1", HYPERCRAWL_LLM_PROVIDER: "hermes" }, healthy);
+    const report = await runDoctor({ HYPERCRAWL_OAUTH_ENABLED: "1", HYPERCRAWL_LLM: "1", HYPERCRAWL_LLM_PROVIDER: "hermes" }, healthy);
     expect(status(report, "auth:oauth")).toBe("fail");
     expect(status(report, "llm")).toBe("fail");
   });
@@ -99,5 +100,32 @@ describe("doctor", () => {
   it("flags removed GHOST_* variables", async () => {
     const report = await runDoctor({ GHOST_WS_PORT: "9000" }, healthy);
     expect(status(report, "config:GHOST_WS_PORT")).toBe("warn");
+  });
+});
+
+describe("doctor and the HYPERCRAWL_LLM opt-in", () => {
+  it("warns when a model credential is set but the LLM rungs are off (the default)", async () => {
+    const report = await runDoctor({ ANTHROPIC_API_KEY: "sk-test-123" }, healthy);
+    const llm = report.checks.find((c) => c.id === "llm");
+    expect(llm?.status).toBe("warn");
+    expect(llm?.summary).toMatch(/HYPERCRAWL_LLM/);
+    expect(llm?.fix).toMatch(/HYPERCRAWL_LLM=1/);
+    expect(status(report, "llm:anthropic")).toBeUndefined();
+    expect(JSON.stringify(report)).not.toContain("sk-test-123");
+  });
+
+  it("passes quietly with no model configured and the rungs off", async () => {
+    const report = await runDoctor({}, healthy);
+    const llm = report.checks.find((c) => c.id === "llm");
+    expect(llm?.status).toBe("pass");
+    expect(llm?.summary).toMatch(/off/i);
+    expect(status(report, "llm:anthropic")).toBeUndefined();
+  });
+
+  it("with the rungs on and no key, the fix names everything still needed", async () => {
+    const report = await runDoctor({ HYPERCRAWL_LLM: "1" }, healthy);
+    const c = report.checks.find((x) => x.id === "llm:anthropic");
+    expect(c?.status).toBe("warn");
+    expect(c?.fix).toMatch(/ANTHROPIC_API_KEY/);
   });
 });

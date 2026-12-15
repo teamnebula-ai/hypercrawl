@@ -1,0 +1,45 @@
+{
+  "kind": "spa",
+  "note": "Vue: session -> user -> orders, the last after an 800 ms gap",
+  "dataUrl": "/api/orders",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 12,
+      "markers": [
+        "vue"
+      ]
+    },
+    {
+      "at": 1650,
+      "textLength": 300,
+      "markers": [
+        "vue"
+      ]
+    },
+    {
+      "at": 3350,
+      "textLength": 2500,
+      "markers": [
+        "vue"
+      ]
+    }
+  ],
+  "requests": [
+    {
+      "at": 0,
+      "url": "/api/session",
+      "duration": 800
+    },
+    {
+      "at": 900,
+      "url": "/api/user",
+      "duration": 700
+    },
+    {
+      "at": 2400,
+      "url": "/api/orders",
+      "duration": 900
+    }
+  ]
+}

@@ -120,3 +120,40 @@ describe("generateTemplate", () => {
     ).rejects.toThrow(/valid JSON/);
   });
 });
+
+describe("generateTemplate model spend (R5 daily ledger)", () => {
+  it("reports every completion's USD cost through onUsdCost when the client meters usage", async () => {
+    const costs: number[] = [];
+    const llm: LlmClient = {
+      complete: async () => { throw new Error("metered clients are called through completeWithUsage"); },
+      completeWithUsage: async () => ({ text: cannedTools, usdCost: 0.021 }),
+    };
+    const t = await generateTemplate(
+      { url: "https://www.reddit.com/r/news/", html: "<main><h3>Post</h3></main>", onUsdCost: (usd) => costs.push(usd) },
+      llm,
+    );
+    expect(t.tools).toHaveLength(1);
+    expect(costs).toEqual([0.021]);
+  });
+
+  it("an unmetered client reports nothing (and still works)", async () => {
+    const costs: number[] = [];
+    await generateTemplate(
+      { url: "https://www.reddit.com/r/news/", html: "<main><h3>Post</h3></main>", onUsdCost: (usd) => costs.push(usd) },
+      fakeLlm(cannedTools),
+    );
+    expect(costs).toEqual([]);
+  });
+});
+
+describe("generateTemplate: structure fingerprint", () => {
+  it("stamps each selector tool with the structure of the page it was generated from", async () => {
+    const t = await generateTemplate(
+      { url: "https://www.reddit.com/r/news/", html: "<main><h3>Post</h3></main>", now: "2026-05-27T00:00:00.000Z" },
+      fakeLlm(cannedTools),
+    );
+    const meta = t.tools[0]!._ghost_meta as { structure?: { v: number; root: string } };
+    expect(meta.structure?.v).toBe(1);
+    expect(typeof meta.structure?.root).toBe("string");
+  });
+});

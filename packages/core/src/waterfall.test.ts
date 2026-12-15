@@ -474,3 +474,137 @@ describe("learnApiFromCaptured", () => {
     expect(await learnApiFromCaptured(captured, "widget-42")).toBeNull();
   });
 });
+
+describe("acquireData verified-text rung", () => {
+  const FILLER =
+    "<p>The widget ships in two weeks and carries a one year warranty. Returns are accepted within thirty days of delivery for any reason at all.</p>";
+  const textPage = `<html><head><title>Store</title></head><body><nav><a href="/x">Menu</a></nav><main><h1>Gear</h1>${FILLER}<p>The Acme Widget Pro costs $49.</p>${FILLER}</main></body></html>`;
+
+  it("claims text-verified when no structured rung hits and the needle is in the main text", async () => {
+    const r = await acquireData("https://shop.test/p", "Acme Widget Pro", { fetchHtml: async () => textPage, env: {} });
+    expect(r.source).toBe("text-verified");
+    expect(r.confidence).toBeLessThan(1);
+    expect(JSON.stringify(r.data)).toContain("Acme Widget Pro");
+    expect(r.markdown).toContain("Acme Widget Pro");
+  });
+
+  it("keeps structured data in priority over text", async () => {
+    const ld = `<script type="application/ld+json">{"@type":"Product","name":"Acme Widget Pro","sku":"AW-1","offers":{"price":49}}</script>`;
+    const html = textPage.replace("</head>", `${ld}</head>`);
+    const r = await acquireData("https://shop.test/p", "Acme Widget Pro", { fetchHtml: async () => html, env: {} });
+    expect(r.source).toBe("hydration");
+    expect(r.confidence).toBeUndefined();
+  });
+
+  it("stays on the markdown floor when the needle is not in the page", async () => {
+    const r = await acquireData("https://shop.test/p", "Nonexistent Gizmo", { fetchHtml: async () => textPage, env: {} });
+    expect(r.source).toBe("markdown");
+  });
+
+  it("stays on the markdown floor with no needle", async () => {
+    const r = await acquireData("https://shop.test/p", "", { fetchHtml: async () => textPage, env: {} });
+    expect(r.source).toBe("markdown");
+  });
+
+  it("is off when HYPERCRAWL_DATA_TEXT_VERIFIED=0", async () => {
+    const r = await acquireData("https://shop.test/p", "Acme Widget Pro", {
+      fetchHtml: async () => textPage,
+      env: { HYPERCRAWL_DATA_TEXT_VERIFIED: "0" },
+    });
+    expect(r.source).toBe("markdown");
+  });
+
+  it("does not claim on a needle that is only in nav chrome", async () => {
+    const html = `<html><body><nav><a href="/x">Acme Widget Pro</a></nav><main>${FILLER}${FILLER}</main></body></html>`;
+    const r = await acquireData("https://shop.test/p", "Acme Widget Pro", { fetchHtml: async () => html, env: {} });
+    expect(r.source).toBe("markdown");
+  });
+});
+
+describe("acquireData fetch first (plain-fetched HTML before any render)", () => {
+  const FILL =
+    "<p>The widget ships in two weeks and carries a one year warranty. Returns are accepted within thirty days of delivery for any reason at all.</p>";
+  const ld = `<script type="application/ld+json">{"@type":"Product","name":"Acme Widget Pro","sku":"AW-1","offers":{"price":49}}</script>`;
+  const structured = `<html><head><title>Store</title>${ld}</head><body><main><h1>Gear</h1>${FILL}${FILL}</main></body></html>`;
+  const textOnly = `<html><head><title>Store</title></head><body><main><h1>Gear</h1>${FILL}<p>The Acme Widget Pro costs $49.</p>${FILL}</main></body></html>`;
+  const plain = `<html><head><title>Store</title></head><body><main><h1>Gear</h1>${FILL}${FILL}</main></body></html>`;
+  const rendered = `<html><head><title>Store</title>${ld}</head><body>rendered</body></html>`;
+
+  it("serves a hydration win from the fetched HTML without rendering", async () => {
+    const fetchHtml = vi.fn(async () => rendered);
+    const r = await acquireData("https://shop.test/p", "Acme Widget Pro", { fetchHtml, fetchPlain: async () => structured, env: {} });
+    expect(r.source).toBe("hydration");
+    expect(r.served).toBe("fetch");
+    expect(fetchHtml).not.toHaveBeenCalled();
+  });
+
+  it("serves a verified-text win from the fetched HTML without rendering, with lower confidence", async () => {
+    const fetchHtml = vi.fn(async () => rendered);
+    const r = await acquireData("https://shop.test/p", "Acme Widget Pro", { fetchHtml, fetchPlain: async () => textOnly, env: {} });
+    expect(r.source).toBe("text-verified");
+    expect(r.confidence).toBeLessThan(1);
+    expect(r.served).toBe("fetch");
+    expect(fetchHtml).not.toHaveBeenCalled();
+  });
+
+  it("keeps structured data in priority over text on the fetched page", async () => {
+    const both = structured.replace("<main>", "<main><p>The Acme Widget Pro costs $49.</p>");
+    const r = await acquireData("https://shop.test/p", "Acme Widget Pro", { fetchHtml: vi.fn(async () => ""), fetchPlain: async () => both, env: {} });
+    expect(r.source).toBe("hydration");
+    expect(r.confidence).toBeUndefined();
+  });
+
+  it("renders when no cheap rung hits the fetched page, and the render answers", async () => {
+    const fetchHtml = vi.fn(async () => rendered);
+    const r = await acquireData("https://shop.test/p", "Acme Widget Pro", { fetchHtml, fetchPlain: async () => plain, env: {} });
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+    expect(r.source).toBe("hydration");
+    expect(r.served).toBe("render");
+  });
+
+  it("renders when the fetched page is not acceptable (fetchPlain returns null) or throws", async () => {
+    for (const fetchPlain of [async () => null, async () => { throw new Error("egress denied"); }]) {
+      const fetchHtml = vi.fn(async () => rendered);
+      const r = await acquireData("https://shop.test/p", "Acme Widget Pro", { fetchHtml, fetchPlain, env: {} });
+      expect(fetchHtml).toHaveBeenCalledTimes(1);
+      expect(r.served).toBe("render");
+    }
+  });
+
+  it("does not use the fetched HTML when no needle-free structured record is relevant (boilerplate only)", async () => {
+    const boiler = plain.replace("</head>", `<script type="application/ld+json">{"@type":"Organization","name":"Shop","url":"https://shop.test"}</script></head>`);
+    const fetchHtml = vi.fn(async () => rendered);
+    const r = await acquireData("https://shop.test/p", "", { fetchHtml, fetchPlain: async () => boiler, env: {} });
+    expect(fetchHtml).toHaveBeenCalledTimes(1);
+    expect(r.served).toBe("render");
+  });
+
+  it("tries a learned API replay before the plain fetch", async () => {
+    const replay = vi.fn(async (): Promise<ApiReplayResult> => ({ ok: true, status: 200, data: { items: ["Acme Widget Pro"] } }));
+    const fetchPlain = vi.fn(async () => structured);
+    const r = await acquireData("https://shop.test/p", "Acme Widget Pro", {
+      replay, fetchPlain, fetchHtml: vi.fn(async () => ""), findApiTemplate: () => ({ request: REQ }), env: {},
+    });
+    expect(r.source).toBe("api-replay");
+    expect(fetchPlain).not.toHaveBeenCalled();
+  });
+
+  it("falls back from a stale replay to the plain fetch before rendering, keeping replayFailed", async () => {
+    const replay = vi.fn(async (): Promise<ApiReplayResult> => ({ ok: true, status: 200, data: {} }));
+    const fetchHtml = vi.fn(async () => rendered);
+    const r = await acquireData("https://shop.test/p", "Acme Widget Pro", {
+      replay, fetchPlain: async () => structured, fetchHtml, findApiTemplate: () => ({ request: REQ }), env: {},
+    });
+    expect(r.source).toBe("hydration");
+    expect(r.replayFailed).toBe(true);
+    expect(fetchHtml).not.toHaveBeenCalled();
+  });
+
+  it("reports render when the fetch-first dep is absent, and nothing for an API replay", async () => {
+    const r = await acquireData("https://shop.test/p", "Acme Widget Pro", { fetchHtml: async () => rendered, env: {} });
+    expect(r.served).toBe("render");
+    const replay = vi.fn(async (): Promise<ApiReplayResult> => ({ ok: true, status: 200, data: { a: "Acme Widget Pro" } }));
+    const viaApi = await acquireData("https://shop.test/p", "Acme Widget Pro", { replay, fetchHtml: async () => "", findApiTemplate: () => ({ request: REQ }), env: {} });
+    expect(viaApi.served).toBeUndefined();
+  });
+});

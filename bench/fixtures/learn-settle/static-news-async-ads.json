@@ -1,0 +1,25 @@
+{
+  "kind": "static",
+  "note": "News page whose async ad script is still loading at load",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 8000,
+      "scripts": 10
+    }
+  ],
+  "requests": [
+    {
+      "at": 0,
+      "url": "/ads/tag.js",
+      "type": "script",
+      "duration": 600
+    },
+    {
+      "at": 0,
+      "url": "/ads/pixel.gif",
+      "type": "image",
+      "duration": 900
+    }
+  ]
+}

@@ -14,6 +14,7 @@ import {
   clientHintRewriter,
   fallbackIdentity,
   resolveStealthIdentity,
+  stealthEnabled,
   type InitScriptTarget,
   type StealthIdentity,
 } from "./stealth.js";
@@ -27,9 +28,21 @@ import {
   configuredEgressIsIpRoyal,
 } from "./proxy.js";
 import { looksBlocked } from "./escalate.js";
+import { challengeKind, challengeWaitMs, staticBlockWaitMs } from "./challenge-kind.js";
 import { solverFromEnv, solveCaptchaOnPage, buildAdvanceExpression, type SolvablePage } from "./captcha.js";
 import { resolveBackend, getBackend } from "./backend/registry.js";
 import type { BackendId, EnginePage, OpenPageSpec } from "./backend/types.js";
+import { defaultBrowserIdentity, identityViewportOptions, type BrowserIdentity } from "./identity.js";
+import { chromiumChannel, launchWithChannelFallback, withStealthLaunchArgs } from "./stealth-launch.js";
+
+/** Playwright's full Chromium path (channel "chromium"), or null. */
+function safeChromiumPath(): string | null {
+  try {
+    return chromium.executablePath() || null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Resolve a proxy the same way as today, but when IPRoyal cannot take the job
@@ -107,6 +120,21 @@ export function serverBrowserArgs(
 export const DEFAULT_USER_AGENT: string = fallbackIdentity().userAgent;
 
 /**
+ * What the stealth identity takes from a browser identity: its seeded device profile
+ * (instead of a per-context random draw) and its languages, plus an explicit UA. Without
+ * an identity the host default identity is used, so locale, languages, header, screen
+ * and device all come from one consistent bundle.
+ */
+export function stealthInputsFor(opts: { userAgent?: string; identity?: BrowserIdentity }): {
+  userAgent?: string;
+  profile: BrowserIdentity["profile"];
+  languages: string[];
+} {
+  const id = opts.identity ?? defaultBrowserIdentity();
+  return { ...(opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {}), profile: id.profile, languages: id.languages };
+}
+
+/**
  * After a context exists: stealth init scripts from the identity's profile, the
  * identity pushed into Chrome per page (UA + userAgentMetadata), and the egress guard
  * (which also normalizes Sec-CH-UA headers on every request it continues).
@@ -165,6 +193,11 @@ export interface FetchOptions {
   storageState?: StorageState;
   /** Override the default realistic User-Agent (e.g. to spoof a specific client). */
   userAgent?: string;
+  /**
+   * The account's browser identity (seeded device, viewport, screen, DPR, locale,
+   * timezone, Accept-Language). Omitted: the host default identity.
+   */
+  identity?: BrowserIdentity;
   /** Interactive steps to run after load, before capturing HTML (click/fill/wait). */
   actions?: CrawlAction[];
   /** Inject anti-bot stealth init scripts (default on; false / HYPERCRAWL_STEALTH=0 to disable). */
@@ -175,7 +208,7 @@ export interface FetchOptions {
   /** Wait for an in-browser JS challenge (AWS WAF / Cloudflare) to self-solve before
    *  capturing. Default on; set false to capture immediately. */
   solveChallenge?: boolean;
-  /** Max time to wait for a JS challenge to resolve (ms, default 20000). */
+  /** Max time to wait for a JS challenge to resolve (ms, default HYPERCRAWL_CHALLENGE_WAIT_MS = 8000). */
   challengeTimeoutMs?: number;
   /** Opt-in PAID visible-CAPTCHA solving (reCAPTCHA/hCaptcha/Turnstile) via the configured
    *  solver (HYPERCRAWL_CAPTCHA_API_KEY). Off by default — each solve costs money. */
@@ -241,8 +274,10 @@ export interface ChallengePage {
 export interface ChallengeOptions {
   /** Default true. When false, returns the current content without waiting. */
   enabled?: boolean;
-  /** Max total wait (ms, default 20000). */
+  /** Max total wait (ms). Default HYPERCRAWL_CHALLENGE_WAIT_MS (8000). */
   timeoutMs?: number;
+  /** A block page that stays unchanged this long is given up on (ms). Default HYPERCRAWL_STATIC_BLOCK_WAIT_MS (3000). */
+  staticTimeoutMs?: number;
   /** Poll interval (ms, default 1500). */
   intervalMs?: number;
   /** Injectable clock for tests. */
@@ -285,16 +320,34 @@ export async function waitForChallengeResolved(
   if (opts.enabled === false) return { solved: !looksBlocked(html), html };
   if (!looksBlocked(html)) return { solved: true, html };
 
-  const timeoutMs = opts.timeoutMs ?? 20000;
+  // Waiting only helps a challenge that solves itself, or a page still filling in. A block page
+  // that stops changing (a captcha gate, a denial page) is given up on after `staticTimeoutMs`.
+  const timeoutMs = opts.timeoutMs ?? challengeWaitMs();
+  const staticTimeoutMs = opts.staticTimeoutMs ?? staticBlockWaitMs();
   const intervalMs = opts.intervalMs ?? 1500;
   const now = opts.now ?? Date.now;
   const start = now();
+  let lastChange = start;
+  let previous = fingerprint(html);
+  let kind = challengeKind(html);
   while (now() - start < timeoutMs) {
     await page.waitForTimeout(intervalMs);
     html = await readContent();
     if (!looksBlocked(html)) return { solved: true, html };
+    const current = fingerprint(html);
+    if (current !== previous) {
+      previous = current;
+      lastChange = now();
+      kind = challengeKind(html);
+    }
+    if (kind === "static" && now() - lastChange >= staticTimeoutMs) break;
   }
   return { solved: false, html };
+}
+
+/** The page without scripts or markup spacing, so a rotating token does not look like progress. */
+function fingerprint(html: string): string {
+  return html.replace(/<script\b[\s\S]*?<\/script>/gi, "").replace(/\s+/g, " ");
 }
 
 /**
@@ -326,7 +379,9 @@ export async function attachBrowser(cdpUrl: string): Promise<Browser> {
   try {
     const browser = await chromium.connectOverCDP(cdpUrl);
     // Never intercept at a person's browser target (every one of their tabs).
-    markExternalBrowser(browser);
+    // The DevTools URL lets a page-scope guard auto-attach to that tab's popups, frames
+    // and workers (paused until guarded) without touching the person's other tabs.
+    markExternalBrowser(browser, cdpUrl);
     return browser;
   } catch (err) {
     throw new Error(
@@ -339,7 +394,7 @@ export async function attachBrowser(cdpUrl: string): Promise<Browser> {
 
 export async function withBrowser<T>(
   fn: (b: Browser) => Promise<T>,
-  launch?: LaunchOptions & { cdpUrl?: string },
+  launch?: LaunchOptions & { cdpUrl?: string; stealth?: boolean },
 ): Promise<T> {
   const cdpUrl = resolveCdpUrl(launch?.cdpUrl);
   if (cdpUrl) {
@@ -351,8 +406,15 @@ export async function withBrowser<T>(
       await browser.close().catch(() => {});
     }
   }
-  const args = serverBrowserArgs(process.env, launch?.args ?? []);
-  const browser = await chromium.launch({ headless: true, ...launch, args });
+  const args = withStealthLaunchArgs(serverBrowserArgs(process.env, launch?.args ?? []), stealthEnabled(launch?.stealth), DEFAULT_USER_AGENT);
+  const headless = launch?.headless ?? true;
+  // `stealth` and `cdpUrl` are ours, not Playwright launch options.
+  const { stealth: _stealth, cdpUrl: _cdp, ...pwLaunch } = launch ?? {};
+  const channel = (launch?.channel ?? launch?.executablePath) ? undefined : chromiumChannel(headless, { fullChromiumPath: safeChromiumPath(), purpose: "anonymous" });
+  const browser = await launchWithChannelFallback(
+    (o) => chromium.launch({ ...pwLaunch, ...o }),
+    { headless, args, ...(launch?.channel ? { channel: launch.channel } : channel ? { channel } : {}) },
+  );
   try {
     return await fn(browser);
   } finally {
@@ -363,8 +425,10 @@ export async function withBrowser<T>(
 /**
  * Build the realistic browser-context options shared by every context we open
  * (single-page fetch, paginated fetch, and the drivable agent page): a non-headless
- * desktop-Chrome UA, en-US locale, a 1366x900 viewport, an Accept-Language header,
- * and an optional authed storageState. Centralized so all code paths present the
+ * desktop-Chrome UA, and the identity's locale, timezone, Accept-Language, viewport,
+ * screen and pixel ratio (all native context options, no JS patching), plus an
+ * optional authed storageState. Without an identity the host default identity is
+ * used. An explicit `viewport` (the vision loop) wins over the identity's. Centralized so all code paths present the
  * same fingerprint. The public StorageState type is structural; the cast to
  * Playwright's strict options happens only here at the boundary.
  */
@@ -372,6 +436,8 @@ export function buildContextOptions(opts: {
   userAgent?: string;
   storageState?: StorageState | unknown;
   proxyUrl?: string;
+  identity?: BrowserIdentity;
+  viewport?: { width: number; height: number };
 }): Parameters<Browser["newContext"]>[0] {
   assertNoLinkedInStorageState(opts.storageState);
   // Route through a residential/rotating proxy when one is configured (the caller has
@@ -380,9 +446,7 @@ export function buildContextOptions(opts: {
   const proxy = parseProxyUrl(opts.proxyUrl);
   return {
     userAgent: opts.userAgent ?? DEFAULT_USER_AGENT,
-    locale: "en-US",
-    viewport: { width: 1366, height: 900 },
-    extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+    ...identityViewportOptions(opts.identity ?? defaultBrowserIdentity(), opts.viewport),
     ...(proxy ? { proxy } : {}),
     ...(opts.storageState ? { storageState: opts.storageState } : {}),
   } as Parameters<Browser["newContext"]>[0];
@@ -451,9 +515,9 @@ function buildOpenSpec(opts: FetchOptions, proxyUrl: string | undefined): OpenPa
     headless: opts.headless ?? true,
     ...(opts.launch?.args ? { launchArgs: opts.launch.args } : {}),
     ...(opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {}),
-    viewport: { width: 1366, height: 900 },
-    extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
-    locale: "en-US",
+    // Viewport, locale, timezone and Accept-Language come from the identity (the
+    // backend falls back to the host default identity when none is given).
+    ...(opts.identity ? { identity: opts.identity } : {}),
     ...(proxyUrl !== undefined ? { proxyUrl } : {}),
     ...(opts.storageState !== undefined ? { storageState: opts.storageState } : {}),
     ...(opts.stealth !== undefined ? { stealth: opts.stealth } : {}),
@@ -537,11 +601,12 @@ async function withContextPage<T>(
   // both seed the context with it and report its outcome back to the circuit-breaker.
   const proxyUrl = await resolveAdmittedProxy(opts.proxy, { url });
 
-  const identity = await resolveStealthIdentity(browser, opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {});
+  const identity = await resolveStealthIdentity(browser, stealthInputsFor(opts));
   const contextOpts = buildContextOptions({
     userAgent: identity.userAgent,
     storageState: opts.storageState,
     proxyUrl,
+    ...(opts.identity ? { identity: opts.identity } : {}),
   });
   const context = await browser.newContext(contextOpts);
   let finishMeter: (() => Promise<void>) | undefined;
@@ -903,6 +968,8 @@ export interface DrivablePageOptions {
   launch?: LaunchOptions;
   /** Override the default realistic User-Agent. */
   userAgent?: string;
+  /** The account's browser identity (device, viewport, locale, timezone). Omitted: host default. */
+  identity?: BrowserIdentity;
   /** Seed the context with an authed session (from the encrypted session store). */
   storageState?: StorageState | unknown;
   /** Inject anti-bot stealth init scripts (default on; false / HYPERCRAWL_STEALTH=0 to disable). */
@@ -920,7 +987,7 @@ export interface DrivablePageOptions {
   backend?: BackendId;
   /**
    * Override the page viewport size (Batch 3, additive + OPTIONAL). Defaults to the
-   * shared realistic 1366x900 fingerprint when omitted, so every existing caller is
+   * identity's viewport (host default identity when none) when omitted, so every existing caller is
    * byte-for-byte unchanged. The Computer-Use (vision) loop pins this to the computer
    * tool's `display_width_px` x `display_height_px` so the model's `[x, y]` coordinates
    * map 1:1 onto page pixels with no scaling math. Honored on the backend (`openDrivable`)
@@ -1110,7 +1177,7 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
       // Fetch session on this page. Under the route fallback it is registered last so
       // it runs first and defers allowed requests to the resource filter, and never
       // fetches navigations from this process (see EgressRouteGuardOptions).
-      await installEgressRouteGuard(page, { scope: "page", allowWith: "fallback", navigationFetch: false });
+      await installEgressRouteGuard(page, { scope: "page", allowWith: "fallback", navigationFetch: false, cdpEndpoint: cdpUrl });
       const close = async (): Promise<void> => {
         // Close only the tab we opened, then disconnect. The browser and every
         // tab the person already had stay exactly as they left them.
@@ -1130,12 +1197,14 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
   if (opts.browser) {
     const browser = opts.browser;
     const proxyUrl = await resolveAdmittedProxy(opts.proxy);
-    const identity = await resolveStealthIdentity(browser, opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {});
+    const identity = await resolveStealthIdentity(browser, stealthInputsFor(opts));
     const context = await browser.newContext(
       buildContextOptions({
         userAgent: identity.userAgent,
         storageState: opts.storageState,
         proxyUrl,
+        ...(opts.identity ? { identity: opts.identity } : {}),
+        ...(opts.viewport ? { viewport: opts.viewport } : {}),
       }),
     );
     try {
@@ -1167,18 +1236,21 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
     // No Browser handle exists before launch, so the context-level UA (what workers and
     // popups start with) comes from the bundled Chromium's version; once launched, the
     // real version is read over CDP and pushed into every page (applyStealthIdentity).
+    const launchUserAgent = opts.userAgent ?? DEFAULT_USER_AGENT;
     const context = await chromium.launchPersistentContext(opts.userDataDir, {
       headless: opts.headless ?? true,
-      ...(opts.executablePath ? { executablePath: opts.executablePath } : {}),
-      args: serverBrowserArgs(process.env, opts.launch?.args ?? []),
-      userAgent: opts.userAgent ?? DEFAULT_USER_AGENT,
-      locale: "en-US",
-      viewport: opts.viewport ?? { width: 1366, height: 900 },
-      extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
+      ...(opts.executablePath
+        ? { executablePath: opts.executablePath }
+        : chromiumChannel(opts.headless ?? true, { fullChromiumPath: safeChromiumPath(), purpose: "session" })
+          ? { channel: "chromium" }
+          : {}),
+      args: withStealthLaunchArgs(serverBrowserArgs(process.env, opts.launch?.args ?? []), stealthEnabled(opts.stealth), launchUserAgent),
+      userAgent: launchUserAgent,
+      ...identityViewportOptions(opts.identity ?? defaultBrowserIdentity(), opts.viewport),
       ...(persistentProxy ? { proxy: persistentProxy } : {}),
     });
     try {
-      const identity = await resolveStealthIdentity(context, opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {});
+      const identity = await resolveStealthIdentity(context, stealthInputsFor(opts));
       await applyStealth(context as unknown as InitScriptTarget, opts.stealth, process.env, Math.random, identity);
       await applyStealthIdentity(context, identity);
       await applyEvalShim(context as unknown as InitScriptTarget);
@@ -1190,9 +1262,14 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
         await context.addCookies(seedCookies as Parameters<typeof context.addCookies>[0]);
       }
       // A persistent context opens with one page already; reuse it rather than
-      // leaving an orphan blank tab behind. No Browser handle, so the guard uses the
-      // route mechanism here (every page and popup from its first request).
-      await installEgressRouteGuard(context, { requestHeaders: clientHintRewriter(identity) });
+      // leaving an orphan blank tab behind. Playwright gives a persistent context a
+      // Browser handle, so the guard sits at the browser target (every page, popup,
+      // frame and worker from its first request, sent from Chrome's own stack). Popups
+      // and workers start with the launch UA (the bundled version, chosen before the
+      // running one was known): the guard rewrites it to the identity's UA and hints.
+      await installEgressRouteGuard(context, {
+        requestHeaders: clientHintRewriter(identity, { userAgentAliases: [launchUserAgent] }),
+      });
       const page = context.pages()[0] ?? (await context.newPage());
       await stealthIdentityReady(context, page);
       await applyResourceBlocking(page, resolveBlockedResources(opts.blockResources));
@@ -1212,11 +1289,10 @@ export async function withDrivablePage(opts: DrivablePageOptions = {}): Promise<
     headless: opts.headless ?? true,
     ...(opts.launch?.args ? { launchArgs: opts.launch.args } : {}),
     ...(opts.userAgent !== undefined ? { userAgent: opts.userAgent } : {}),
-    // Default to the shared 1366x900 fingerprint; the vision loop overrides this to the
-    // computer tool's display size for 1:1 coordinate fidelity (Batch 3, additive).
-    viewport: opts.viewport ?? { width: 1366, height: 900 },
-    extraHTTPHeaders: { "Accept-Language": "en-US,en;q=0.9" },
-    locale: "en-US",
+    // The identity supplies viewport/locale/timezone/Accept-Language; the vision loop
+    // overrides the viewport to the computer tool's display size for 1:1 coordinates.
+    ...(opts.identity ? { identity: opts.identity } : {}),
+    ...(opts.viewport ? { viewport: opts.viewport } : {}),
     ...(proxyUrl !== undefined ? { proxyUrl } : {}),
     // DrivablePageOptions.storageState is structural (StorageState | unknown); the cast to
     // the spec's StorageState happens here at the boundary, same pattern as buildContextOptions.

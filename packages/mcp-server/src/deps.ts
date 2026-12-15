@@ -19,12 +19,15 @@ import {
   isIpRoyalPaused,
   requiresIpRoyalProxy,
   crawlThrottleFromEnv,
+  fetchFirstEnabled,
+  envProxyPoolUrls,
   DEFAULT_CRAWL_DELAY_MS,
   RobotsDelayCache,
   robotsTextFetchFromEnv,
   type RobotsTextFetch,
   fetchWithEscalation,
   crawlBudgetMs,
+  pageBudgetMs,
   looksBlocked,
   solverFromEnv,
   unblockerFetch as runUnblocker,
@@ -39,9 +42,11 @@ import {
   buildBrowserRenderHtml,
 } from "./browser-capture.js";
 import { buildAccountCaptures } from "./account-capture.js";
-import { generateTemplate, resolveToolgenClient } from "@hypercrawl/toolgen";
+import { llmEnabled } from "@hypercrawl/shared";
+import { loadLlmRungs } from "./llm-gate.js";
 import type { ServerDeps } from "./index.js";
 import { currentTenant } from "./tenant-context.js";
+import { makePlainFetch } from "./plain-fetch.js";
 import { buildReadRouting, ladderOverrides, staysOnRoutedRead, X_PAGE_REFUSED } from "./read-route.js";
 import { residentialGateFromEnv } from "./proxy-route.js";
 
@@ -230,8 +235,9 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
       // One deadline for every rung of this page (#230 AC5): without it direct +
       // residential + unblocker each spend their own full timeout in series.
       // null means this crawl set no page clock: each rung keeps its own
-      // timeout. undefined still uses the 55s default (#230 AC5).
-      deadlineAt: fopts?.deadlineAt === null ? undefined : fopts?.deadlineAt ?? Date.now() + crawlBudgetMs(env),
+      // timeout. undefined uses the 55s ladder default (#230 AC5), capped by the
+      // default page budget (HYPERCRAWL_PAGE_BUDGET_MS) when that is set.
+      deadlineAt: fopts?.deadlineAt === null ? undefined : fopts?.deadlineAt ?? Date.now() + Math.min(crawlBudgetMs(env), pageBudgetMs(env) ?? Infinity),
       ...(escalationThrottle ? { throttle: escalationThrottle } : {}),
       ...(residentialRouter ? { residentialGate: residentialRouter.gate } : {}),
       onRungError: (rung, error) => {
@@ -359,12 +365,12 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
   };
   const fetchHtml: ServerDeps["fetchHtml"] = async (u, fopts) => (await fetchPage(u, fopts)).html;
 
-  // Resolve the template-gen client from env (defaults to Anthropic; Hermes/auto
-  // only when HERMES_LLM_URL is set). Keep the "wire generate only when a client
-  // exists" contract — no client (nothing configured) means no generate.
-  const llm = resolveToolgenClient(env);
+  // Template generation is an LLM rung: wired only when HYPERCRAWL_LLM=1 and a
+  // backend is configured (Anthropic by default; Hermes/auto only with HERMES_LLM_URL;
+  // cursor). Keep the "wire generate only when a client exists" contract — the client
+  // is resolved by the lazily loaded LLM module on first use.
   const generate: ServerDeps["generate"] | undefined =
-    opts.generate ?? (llm ? (input) => generateTemplate(input, llm) : undefined);
+    opts.generate ?? (llmEnabled(env) && toolgenConfigured(env) ? lazyGenerate(env) : undefined);
   const responseCache = opts.responseCache ?? cacheFromEnv(env);
   const extractCache = opts.extractCache ?? extractCacheFromEnv(env);
 
@@ -373,6 +379,13 @@ export function buildServerDeps(env: Env, opts: BuildServerDepsOptions): ServerD
     fetchPage,
     collectorRead,
     ...(escalationThrottle ? { crawlThrottle: escalationThrottle } : {}),
+    // Fetch first (hypercrawl_crawl): a plain GET under the egress policy and the same throttle.
+    // Not wired when the whole fetch pipeline is injected (tests, callers with their own recovery),
+    // when an egress proxy is configured (the deployment hides its own address; the render path
+    // routes through it), or when HYPERCRAWL_FETCH_FIRST turns it off.
+    ...(!opts.fetchHtml && fetchFirstEnabled(env) && !env.HYPERCRAWL_PROXY?.trim() && envProxyPoolUrls(env).length === 0
+      ? { fetchPlain: makePlainFetch({ ...(escalationThrottle ? { throttle: escalationThrottle } : {}) }) }
+      : {}),
     registry,
     responseCache,
     extractCache,
@@ -417,4 +430,24 @@ function hostOf(url: string): string {
   } catch {
     return "";
   }
+}
+
+/**
+ * Mirrors resolveToolgenClient's "is any backend configured" decision without
+ * loading @hypercrawl/toolgen (llm-rungs.test.ts checks the two agree).
+ */
+export function toolgenConfigured(env: Env): boolean {
+  const provider = env.HYPERCRAWL_LLM_PROVIDER;
+  if (provider === "cursor") return true;
+  if ((provider === "hermes" || provider === "auto") && env.HERMES_LLM_URL) return true;
+  return Boolean(env.ANTHROPIC_API_KEY);
+}
+
+function lazyGenerate(env: Env): NonNullable<ServerDeps["generate"]> {
+  let gen: ReturnType<NonNullable<Awaited<ReturnType<typeof loadLlmRungs>>>["createGenerate"]> | undefined;
+  return async (input) => {
+    gen ??= (await loadLlmRungs(env)!).createGenerate(env);
+    if (!gen) throw new Error("Tool generation is not configured");
+    return gen(input);
+  };
 }

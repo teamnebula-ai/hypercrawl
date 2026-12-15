@@ -1,11 +1,18 @@
 /**
  * Deterministic generators for small PDF / DOCX / XLSX / PPTX fixtures, with their
  * gold text and tables. All content is original (written for these tests). Used by
- * the documents unit tests and the `documents` bench suite; no binary fixture is
- * committed.
+ * the documents unit tests and the `documents` bench suite.
+ *
+ * Three small binary inputs live in ./files, because no generator here can stand in
+ * for a real producer (all text in them was written for these tests):
+ * - library-hours.doc: Word 97 binary written by macOS `textutil -convert doc`;
+ * - deliveries.xls: BIFF8 workbook written by xlwt 1.3.0 (BSD) with date formats;
+ * - harbour-scan-1200x388.gray.z: zlib-deflated 8-bit grey pixels of six lines of
+ *   Times text rendered by CoreText, the "scan" in the OCR fixture.
  */
-import { deflateSync } from "node:zlib";
-import { writeZip } from "../zip.js";
+import { readFileSync } from "node:fs";
+import { crc32, deflateSync, inflateSync } from "node:zlib";
+import { openZip, writeZip } from "../zip.js";
 import type { DocumentKind } from "../types.js";
 
 export interface DocFixture {
@@ -31,7 +38,12 @@ export interface DocFixture {
 // ---------------------------------------------------------------------------
 
 export interface PdfRun { x: number; y: number; size: number; text: string }
-export interface PdfPageSpec { runs: PdfRun[]; image?: boolean }
+export interface PdfPageSpec {
+  runs: PdfRun[];
+  image?: boolean;
+  /** A full-width 8-bit grey "scan" placed at the top of the page (OCR fixtures). */
+  scan?: { width: number; height: number; gray: Uint8Array };
+}
 
 const pdfEsc = (s: string) => s.replace(/•/g, "\x95").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 
@@ -54,10 +66,18 @@ export function makePdf(pages: PdfPageSpec[], info: { title?: string; author?: s
   const kids: number[] = [];
   for (const p of pages) {
     let content = "";
+    let scanRef = "";
     if (p.image) content += "q 500 0 0 700 50 50 cm /Im1 Do Q\n";
+    if (p.scan) {
+      const s = add(stream(`/Type /XObject /Subtype /Image /Width ${p.scan.width} /Height ${p.scan.height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode`,
+        deflateSync(Buffer.from(p.scan.gray))));
+      scanRef = ` /Scan ${s} 0 R`;
+      const h = Math.round((540 * p.scan.height) / p.scan.width);
+      content += `q 540 0 0 ${h} 36 ${756 - h} cm /Scan Do Q\n`;
+    }
     for (const r of p.runs) content += `BT /F1 ${r.size} Tf ${r.x} ${r.y} Td (${pdfEsc(r.text)}) Tj ET\n`;
     const c = add(stream("", Buffer.from(content, "latin1")));
-    kids.push(add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${font} 0 R >> /XObject << /Im1 ${img} 0 R >> >> /Contents ${c} 0 R >>`));
+    kids.push(add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${font} 0 R >> /XObject << /Im1 ${img} 0 R${scanRef} >> >> /Contents ${c} 0 R >>`));
   }
   objects[catalog - 1] = Buffer.from(`<< /Type /Catalog /Pages ${pagesObj} 0 R >>`, "latin1");
   objects[pagesObj - 1] = Buffer.from(`<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(" ")}] /Count ${kids.length} >>`, "latin1");
@@ -438,5 +458,321 @@ function transitPptx(): DocFixture {
 
 /** The scored fixture set (one or more per format). */
 export function documentFixtures(): DocFixture[] {
-  return [reportPdf(), twoColumnPdf(), ledgerPdf(), scannedPdf(), memoDocx(), inventoryXlsx(), transitPptx()];
+  return [reportPdf(), twoColumnPdf(), ledgerPdf(), scannedPdf(), memoDocx(), inventoryXlsx(), transitPptx(), ...legacyFixtures()];
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4 R7: OCR, Excel dates, zip64, legacy (OLE2) formats
+// ---------------------------------------------------------------------------
+
+const FILES = new URL("./files/", import.meta.url);
+const fileBytes = (name: string): Buffer => readFileSync(new URL(name, FILES));
+
+/** The six lines rendered into harbour-scan-1200x388.gray.z. */
+export const HARBOUR_SCAN_LINES = [
+  "Harbour Survey Notes",
+  "The eastern breakwater was inspected on",
+  "the morning of the ninth. Three cracked",
+  "blocks were found near the lighthouse and",
+  "marked for repair before the winter storms.",
+  "Tide gauges read normal at every station.",
+];
+
+export function harbourScan(): { width: number; height: number; gray: Buffer } {
+  return { width: 1200, height: 388, gray: inflateSync(fileBytes("harbour-scan-1200x388.gray.z")) };
+}
+
+/** A one-page scanned PDF whose only content is an image of text (OCR fixture). */
+export function scannedTextPdf(): DocFixture {
+  return {
+    name: "harbour-scan.pdf",
+    kind: "pdf",
+    bytes: makePdf([{ runs: [], scan: harbourScan() }]),
+    goldText: HARBOUR_SCAN_LINES,
+    goldTables: [],
+    scanned: true,
+    pages: 1,
+  };
+}
+
+/**
+ * An XLSX whose sheet has one row per case: A = label (inline string), B = the value
+ * cell styled with `fmt` (a built-in numFmtId or a custom format code). `date1904`
+ * sets the workbook's 1904 date system. A case with `iso` writes a `t="d"` cell.
+ */
+export function datesXlsx(
+  cases: Array<{ label: string; v?: number; fmt?: number | string; iso?: string }>,
+  opts: { date1904?: boolean } = {},
+): Buffer {
+  const custom = new Map<string, number>();
+  const xfs: number[] = [0];
+  const styleOf = (fmt: number | string | undefined): number => {
+    if (fmt === undefined) return 0;
+    let id: number;
+    if (typeof fmt === "number") id = fmt;
+    else {
+      if (!custom.has(fmt)) custom.set(fmt, 164 + custom.size);
+      id = custom.get(fmt)!;
+    }
+    xfs.push(id);
+    return xfs.length - 1;
+  };
+  const rows = cases.map((c, i) => {
+    const r = i + 1;
+    const label = `<c r="A${r}" t="inlineStr"><is><t>${xmlEsc(c.label)}</t></is></c>`;
+    const value = c.iso !== undefined
+      ? `<c r="B${r}" t="d"><v>${c.iso}</v></c>`
+      : `<c r="B${r}" s="${styleOf(c.fmt)}"><v>${c.v}</v></c>`;
+    return `<row r="${r}">${label}${value}</row>`;
+  }).join("");
+  const sheet = `${XML}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows}</sheetData></worksheet>`;
+  const styles = `${XML}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<numFmts count="${custom.size}">${[...custom].map(([code, id]) => `<numFmt numFmtId="${id}" formatCode="${xmlEsc(code).replace(/"/g, "&quot;")}"/>`).join("")}</numFmts>` +
+    `<cellXfs count="${xfs.length}">${xfs.map((id) => `<xf numFmtId="${id}" fontId="0" fillId="0" borderId="0"${id ? ' applyNumberFormat="1"' : ""}/>`).join("")}</cellXfs></styleSheet>`;
+  const wb = `${XML}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ${NS_R}>${opts.date1904 ? '<workbookPr date1904="1"/>' : "<workbookPr/>"}<sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets></workbook>`;
+  return writeZip([
+    { name: "[Content_Types].xml", data: contentTypes([["xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"]]) },
+    { name: "_rels/.rels", data: rels([["rId1", "officeDocument", "xl/workbook.xml"]]) },
+    { name: "xl/workbook.xml", data: wb },
+    { name: "xl/_rels/workbook.xml.rels", data: rels([["rId1", "worksheet", "worksheets/sheet1.xml"], ["rId2", "styles", "styles.xml"]]) },
+    { name: "xl/styles.xml", data: styles },
+    { name: "xl/worksheets/sheet1.xml", data: sheet },
+  ]);
+}
+
+/**
+ * Re-pack a zip as zip64: every size and offset in the headers is 0xFFFFFFFF with
+ * the real value in a zip64 extra field, and the end of central directory points at
+ * a zip64 end record through a zip64 locator (as large-file writers do).
+ */
+export function toZip64(zipBytes: Uint8Array): Buffer {
+  const src = openZip(zipBytes);
+  const locals: Buffer[] = [];
+  const central: Buffer[] = [];
+  let offset = 0;
+  for (const name of src.names) {
+    const data = src.read(name)!;
+    const body = deflateSync(data, { level: 6 }).subarray(2, -4); // raw deflate
+    const nameBuf = Buffer.from(name, "utf8");
+    const crc = crc32(data);
+    const localExtra = Buffer.alloc(20);
+    localExtra.writeUInt16LE(0x0001, 0);
+    localExtra.writeUInt16LE(16, 2);
+    localExtra.writeBigUInt64LE(BigInt(data.length), 4);
+    localExtra.writeBigUInt64LE(BigInt(body.length), 12);
+    const loc = Buffer.alloc(30);
+    loc.writeUInt32LE(0x04034b50, 0);
+    loc.writeUInt16LE(45, 4);
+    loc.writeUInt16LE(0x0800, 6);
+    loc.writeUInt16LE(8, 8);
+    loc.writeUInt32LE(crc, 14);
+    loc.writeUInt32LE(0xffffffff, 18);
+    loc.writeUInt32LE(0xffffffff, 22);
+    loc.writeUInt16LE(nameBuf.length, 26);
+    loc.writeUInt16LE(localExtra.length, 28);
+    locals.push(loc, nameBuf, localExtra, body);
+    const cenExtra = Buffer.alloc(28);
+    cenExtra.writeUInt16LE(0x0001, 0);
+    cenExtra.writeUInt16LE(24, 2);
+    cenExtra.writeBigUInt64LE(BigInt(data.length), 4);
+    cenExtra.writeBigUInt64LE(BigInt(body.length), 12);
+    cenExtra.writeBigUInt64LE(BigInt(offset), 20);
+    const cen = Buffer.alloc(46);
+    cen.writeUInt32LE(0x02014b50, 0);
+    cen.writeUInt16LE(45, 4);
+    cen.writeUInt16LE(45, 6);
+    cen.writeUInt16LE(0x0800, 8);
+    cen.writeUInt16LE(8, 10);
+    cen.writeUInt32LE(crc, 16);
+    cen.writeUInt32LE(0xffffffff, 20);
+    cen.writeUInt32LE(0xffffffff, 24);
+    cen.writeUInt16LE(nameBuf.length, 28);
+    cen.writeUInt16LE(cenExtra.length, 30);
+    cen.writeUInt32LE(0xffffffff, 42);
+    central.push(cen, nameBuf, cenExtra);
+    offset += 30 + nameBuf.length + localExtra.length + body.length;
+  }
+  const cd = Buffer.concat(central);
+  const cdOffset = offset;
+  const z64 = Buffer.alloc(56);
+  z64.writeUInt32LE(0x06064b50, 0);
+  z64.writeBigUInt64LE(44n, 4);
+  z64.writeUInt16LE(45, 12);
+  z64.writeUInt16LE(45, 14);
+  z64.writeBigUInt64LE(BigInt(src.names.length), 24);
+  z64.writeBigUInt64LE(BigInt(src.names.length), 32);
+  z64.writeBigUInt64LE(BigInt(cd.length), 40);
+  z64.writeBigUInt64LE(BigInt(cdOffset), 48);
+  const locator = Buffer.alloc(20);
+  locator.writeUInt32LE(0x07064b50, 0);
+  locator.writeBigUInt64LE(BigInt(cdOffset + cd.length), 8);
+  locator.writeUInt32LE(1, 16);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0xffff, 8);
+  eocd.writeUInt16LE(0xffff, 10);
+  eocd.writeUInt32LE(0xffffffff, 12);
+  eocd.writeUInt32LE(0xffffffff, 16);
+  return Buffer.concat([...locals, cd, z64, locator, eocd]);
+}
+
+/**
+ * A minimal OLE2 compound file (version 3, 512-byte sectors) holding the given root
+ * streams. Every stream must be at least 4096 bytes so it lives in regular sectors
+ * (this writer has no mini stream; real files exercise that path).
+ */
+export function writeCfb(streams: Array<{ name: string; data: Uint8Array }>): Buffer {
+  const SS = 512;
+  const END = 0xfffffffe;
+  const FREE = 0xffffffff;
+  const FATSECT = 0xfffffffd;
+  const NOSTREAM = 0xffffffff;
+  for (const s of streams) if (s.data.length < 4096) throw new Error(`writeCfb: ${s.name} is under 4096 bytes`);
+  const dirEntries = 1 + streams.length;
+  const dirSectors = Math.ceil(dirEntries / 4);
+  const streamSectors = streams.map((s) => Math.ceil(s.data.length / SS));
+  const dataSectors = dirSectors + streamSectors.reduce((a, b) => a + b, 0);
+  let fatSectors = 1;
+  while (fatSectors * (SS / 4) < fatSectors + dataSectors) fatSectors++;
+  if (fatSectors > 109) throw new Error("writeCfb: too large");
+  const total = fatSectors + dataSectors;
+  const fat = new Array<number>(fatSectors * (SS / 4)).fill(FREE);
+  for (let i = 0; i < fatSectors; i++) fat[i] = FATSECT;
+  const chain = (start: number, n: number) => { for (let i = 0; i < n; i++) fat[start + i] = i === n - 1 ? END : start + i + 1; };
+  const dirStart = fatSectors;
+  chain(dirStart, dirSectors);
+  const starts: number[] = [];
+  let at = dirStart + dirSectors;
+  for (const n of streamSectors) { starts.push(at); chain(at, n); at += n; }
+
+  const header = Buffer.alloc(SS);
+  Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]).copy(header, 0);
+  header.writeUInt16LE(0x003e, 0x18);
+  header.writeUInt16LE(3, 0x1a);
+  header.writeUInt16LE(0xfffe, 0x1c);
+  header.writeUInt16LE(9, 0x1e);
+  header.writeUInt16LE(6, 0x20);
+  header.writeUInt32LE(fatSectors, 0x2c);
+  header.writeUInt32LE(dirStart, 0x30);
+  header.writeUInt32LE(4096, 0x38);
+  header.writeUInt32LE(END, 0x3c);
+  header.writeUInt32LE(0, 0x40);
+  header.writeUInt32LE(END, 0x44);
+  header.writeUInt32LE(0, 0x48);
+  for (let i = 0; i < 109; i++) header.writeUInt32LE(i < fatSectors ? i : FREE, 0x4c + i * 4);
+
+  const fatBuf = Buffer.alloc(fatSectors * SS);
+  fat.forEach((v, i) => fatBuf.writeUInt32LE(v >>> 0, i * 4));
+  const dir = Buffer.alloc(dirSectors * SS);
+  const entry = (i: number, name: string, type: number, child: number, right: number, start: number, size: number) => {
+    const o = i * 128;
+    const n = Buffer.from(`${name}\0`, "utf16le");
+    n.copy(dir, o, 0, Math.min(64, n.length));
+    dir.writeUInt16LE(Math.min(64, n.length), o + 64);
+    dir[o + 66] = type;
+    dir[o + 67] = 1; // black
+    dir.writeUInt32LE(NOSTREAM, o + 68);
+    dir.writeUInt32LE(right, o + 72);
+    dir.writeUInt32LE(child, o + 76);
+    dir.writeUInt32LE(start >>> 0, o + 116);
+    dir.writeUInt32LE(size, o + 120);
+  };
+  entry(0, "Root Entry", 5, streams.length ? 1 : NOSTREAM, NOSTREAM, END, 0);
+  streams.forEach((s, i) => entry(i + 1, s.name, 2, NOSTREAM, i + 1 < streams.length ? i + 2 : NOSTREAM, starts[i]!, s.data.length));
+  for (let i = dirEntries; i < dirSectors * 4; i++) {
+    dir.writeUInt32LE(NOSTREAM, i * 128 + 68);
+    dir.writeUInt32LE(NOSTREAM, i * 128 + 72);
+    dir.writeUInt32LE(NOSTREAM, i * 128 + 76);
+  }
+  const bodies = streams.map((s, i) => {
+    const b = Buffer.alloc(streamSectors[i]! * SS);
+    Buffer.from(s.data).copy(b);
+    return b;
+  });
+  const out = Buffer.concat([header, fatBuf, dir, ...bodies]);
+  if (out.length !== SS * (1 + total)) throw new Error("writeCfb: layout error");
+  return out;
+}
+
+/** One PowerPoint binary record: header (ver/instance, type, length) + body. */
+function pptRecord(type: number, body: Buffer, opts: { container?: boolean; instance?: number } = {}): Buffer {
+  const h = Buffer.alloc(8);
+  h.writeUInt16LE(((opts.instance ?? 0) << 4) | (opts.container ? 0xf : 0), 0);
+  h.writeUInt16LE(type, 2);
+  h.writeUInt32LE(body.length, 4);
+  return Buffer.concat([h, body]);
+}
+
+/**
+ * A PowerPoint 97-2003 binary deck: a "PowerPoint Document" stream with a document
+ * container whose SlideListWithText holds, per slide, a SlidePersistAtom and a
+ * TextHeaderAtom + TextCharsAtom (UTF-16) or TextBytesAtom (8-bit) per text box,
+ * plus a notes list (instance 2). Padded with an unknown atom to 4096 bytes.
+ */
+export function makePpt(slides: Array<{ title: string; body: string[]; notes?: string }>): Buffer {
+  const u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+  const persist = (id: number) => pptRecord(0x03f3, Buffer.concat([u32(id), u32(0), u32(0), u32(id), u32(0)]));
+  const text = (type: number, s: string, bytes = false) => Buffer.concat([
+    pptRecord(0x0f9f, u32(type)),
+    bytes ? pptRecord(0x0fa8, Buffer.from(s.replace(/\n/g, "\r"), "latin1")) : pptRecord(0x0fa0, Buffer.from(s.replace(/\n/g, "\r"), "utf16le")),
+  ]);
+  const slideList = pptRecord(0x0ff0, Buffer.concat(slides.flatMap((s, i) => [
+    persist(256 + i),
+    text(0, s.title),
+    ...(s.body.length ? [text(1, s.body.join("\n"), i % 2 === 1)] : []),
+  ])), { container: true, instance: 0 });
+  const notesList = pptRecord(0x0ff0, Buffer.concat(slides.flatMap((s, i) => s.notes ? [persist(512 + i), text(2, s.notes)] : [])), { container: true, instance: 2 });
+  // A master slide with placeholder text that must not leak into the output.
+  const master = pptRecord(0x03f8, pptRecord(0x0fa0, Buffer.from("Click to edit Master title style", "utf16le")), { container: true });
+  let doc = pptRecord(0x03e8, Buffer.concat([pptRecord(0x03e9, Buffer.alloc(40)), slideList, notesList]), { container: true });
+  const parts = [doc, master];
+  const used = parts.reduce((a, b) => a + b.length, 0);
+  if (used < 4096) parts.push(pptRecord(0x7777, Buffer.alloc(4096 - used - 8)));
+  doc = Buffer.concat(parts);
+  return writeCfb([{ name: "PowerPoint Document", data: doc }, { name: "Current User", data: Buffer.alloc(4096) }]);
+}
+
+const SURVEY_SLIDES = [
+  { title: "Allotment Water Survey", body: ["Results from the spring walkround"], notes: "Thank the plot holders who reported leaks." },
+  { title: "Findings", body: ["Six troughs leak at the joints", "Valve WS-19 sticks when cold"], notes: "Valve parts are on order." },
+  { title: "Next Steps", body: ["Replace joints before June"] },
+];
+
+/** The legacy-format fixtures (real .doc / .xls producers, generated .ppt). */
+export function legacyFixtures(): DocFixture[] {
+  return [
+    {
+      name: "library-hours.doc",
+      kind: "doc" as DocumentKind,
+      bytes: fileBytes("library-hours.doc"),
+      goldText: ["Branch Library Opening Hours", "The reading room opens at nine every weekday.", "Saturday hours run from ten until four, code LIB-204."],
+      goldTables: [],
+      goldOrder: ["Branch Library Opening Hours", "The reading room opens", "Saturday hours"],
+      needle: "LIB-204",
+    },
+    {
+      name: "deliveries.xls",
+      kind: "xls" as DocumentKind,
+      bytes: fileBytes("deliveries.xls"),
+      goldText: ["Sheet: Deliveries", "Sheet: Notes", "DV-7781", "Quayside", "Fragile goods use the north gate"],
+      goldTables: [
+        [["Order", "Depot", "Crates", "Delivered", "Logged"],
+          ["DV-7781", "Quayside", "42", "2024-03-15", "2024-03-15T14:30:00"],
+          ["DV-7782", "Moorfield", "7.5", "1999-12-31", "2000-01-01T08:05:00"]],
+        [["Remark"], ["Fragile goods use the north gate"]],
+      ],
+      pages: 2,
+      needle: "DV-7782",
+    },
+    {
+      name: "survey.ppt",
+      kind: "ppt" as DocumentKind,
+      bytes: makePpt(SURVEY_SLIDES),
+      goldText: SURVEY_SLIDES.flatMap((s) => [s.title, ...s.body, ...(s.notes ? [s.notes] : [])]),
+      goldTables: [],
+      goldOrder: ["Allotment Water Survey", "Findings", "Next Steps"],
+      pages: 3,
+      needle: "WS-19",
+    },
+  ];
 }

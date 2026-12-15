@@ -17,6 +17,9 @@ export async function runDataIntentSuite(): Promise<SuiteResult> {
   const t0 = performance.now();
   const fixtures = loadDataIntentFixtures();
   let verdictCorrect = 0, irrelevantSuccess = 0, missedSuccess = 0, noisyData = 0, errors = 0;
+  // Embedded-JSON slice (Phase 4 R1): real-page shapes copied from the live corpus.
+  const isEmbedded = (id: string): boolean => id.startsWith("embedded-");
+  let ejN = 0, ejCorrect = 0, ejIrrelevant = 0;
   const cases: SuiteResult["cases"] = [];
   for (const f of fixtures) {
     try {
@@ -28,6 +31,11 @@ export async function runDataIntentSuite(): Promise<SuiteResult> {
       if (correct) verdictCorrect++;
       const irrelevant = r.success && (!f.gold.success || !relevantOk);
       if (irrelevant) irrelevantSuccess++;
+      if (isEmbedded(f.id)) {
+        ejN++;
+        if (correct) ejCorrect++;
+        if (irrelevant) ejIrrelevant++;
+      }
       if (f.gold.success && !goodSuccess) missedSuccess++;
       const noisy = r.success && (f.gold.boilerplate ?? []).some((m) => blob.includes(m));
       if (noisy) noisyData++;
@@ -37,6 +45,7 @@ export async function runDataIntentSuite(): Promise<SuiteResult> {
       });
     } catch (e) {
       errors++;
+      if (isEmbedded(f.id)) ejN++;
       cases.push({ id: f.id, error: errMsg(e), correct: false });
     }
   }
@@ -50,6 +59,9 @@ export async function runDataIntentSuite(): Promise<SuiteResult> {
       missedSuccess,
       noisyData,
       errors,
+      "embeddedJson.fixtures": ejN,
+      "embeddedJson.verdictCorrectRate": ratio(ejCorrect, ejN),
+      "embeddedJson.irrelevantSuccess": ejIrrelevant,
     },
     cases,
     durationMs: Math.round(performance.now() - t0),

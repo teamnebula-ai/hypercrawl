@@ -1,0 +1,25 @@
+{
+  "kind": "static",
+  "note": "Gallery whose lazy images load for 2 s after load",
+  "dom": [
+    {
+      "at": 0,
+      "textLength": 1500,
+      "scripts": 1
+    }
+  ],
+  "requests": [
+    {
+      "at": 0,
+      "url": "/img/1.jpg",
+      "type": "image",
+      "duration": 2000
+    },
+    {
+      "at": 300,
+      "url": "/img/2.jpg",
+      "type": "image",
+      "duration": 1500
+    }
+  ]
+}

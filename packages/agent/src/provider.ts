@@ -27,7 +27,7 @@
  */
 
 import type { CursorAsk } from "@hypercrawl/shared";
-import type { AgentModel } from "./types.js";
+import type { AgentModel } from "@hypercrawl/browser";
 import { createAnthropicAgentModel } from "./model.js";
 import { createHermesAgentModel } from "./model-hermes.js";
 import { createFailoverAgentModel } from "./model-failover.js";
@@ -86,17 +86,15 @@ export function resolveAgentModel(env: Env, modelId?: string, deps?: ResolveAgen
 }
 
 /**
- * True when the vision driver should run on Hermes rather than Anthropic's
- * Computer Use.
- *
- * Same rule as the DOM seam, plus one asymmetry worth stating: the DOM path
- * defaults to Anthropic and falls back to Hermes only when asked. Vision cannot
- * default that way for an install with no Anthropic key, because Computer Use
- * simply is not available to it — so an explicitly Hermes-configured install
- * gets the Hermes vision loop, and everyone else keeps the stronger Anthropic
- * one unchanged.
+ * Why the DOM agent cannot get a model from this environment, or undefined when it can.
+ * Checked before a browser opens: without it the agent loads the page and only then fails on
+ * its first model call, minutes of browser time for a rung that could never answer. Hermes
+ * and Cursor bring their own credentials and are not judged here.
  */
-export function useHermesVision(env: Env): boolean {
+export function agentModelUnavailable(env: Env): string | undefined {
   const raw = env.HYPERCRAWL_LLM_PROVIDER;
-  return (raw === "hermes" || raw === "auto") && Boolean(env.HERMES_LLM_URL);
+  if (raw === "cursor") return undefined;
+  if ((raw === "hermes" || raw === "auto") && env.HERMES_LLM_URL) return undefined;
+  if (env.ANTHROPIC_API_KEY) return undefined;
+  return "DOM agent: ANTHROPIC_API_KEY is required (or set HYPERCRAWL_LLM_PROVIDER=hermes with HERMES_LLM_URL, or cursor)";
 }

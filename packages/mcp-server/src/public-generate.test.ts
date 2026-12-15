@@ -96,7 +96,7 @@ describe("anonymous public template generation", () => {
     expect(result.isError).not.toBe(true);
     expect(result.content).toEqual([{ type: "text", text: "Generated 1 public extract tools for public.test: extract_title." }]);
     expect(network.requests).toHaveBeenCalledExactlyOnceWith(url);
-    expect(generate).toHaveBeenCalledExactlyOnceWith({ url, html: network.body });
+    expect(generate).toHaveBeenCalledExactlyOnceWith({ url, html: network.body, onUsdCost: expect.any(Function) });
     expect(upsert).toHaveBeenCalledExactlyOnceWith("tenant-a", templateFor(url));
     expect(publicGenerateInput.safeParse({ url, tenantId: "tenant-b" }).success).toBe(false);
   });
