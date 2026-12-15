@@ -214,6 +214,13 @@ statuses retain their priority; empty, hidden, and short placeholder paragraphs
 still count as contentless stubs. Run `npm test -- packages/core/src/paragraph-page.test.ts`
 to check the detector, challenge waiter, and escalation path.
 
+Public HTTP reads (`hypercrawl_crawl_public`, `POST /v1/crawl/public`) run no scripts, so they
+refuse a page whose text only appears after its JavaScript runs (`APP_SHELL`). Two kinds of page
+are read, not refused: server-rendered React pages that stream their text inside
+`<div hidden id="S:0">`, such as `lanl.gov`, and short notices with a real paragraph and one
+script file, such as `example.com`. Run `npm test -- packages/core/src/page-class.test.ts` to check
+the rules.
+
 `GET /v1/health` used to answer a hardcoded `{ok: true}`. It proved the process
 held a listening socket. Nothing else.
 

@@ -190,6 +190,10 @@ function probe(html: string): Probe {
     if (fields.length === 1 && submits.some((t) => NOT_SIGN_IN_SUBMIT.test(t) && !SIGN_IN_SUBMIT.test(t))) return false;
     return submits.some((t) => SIGN_IN_SUBMIT.test(t));
   });
+  // React streams a Suspense boundary's server-rendered HTML as <div hidden id="S:0"> and an
+  // inline script moves it into place. No script has run on a plain HTTP read, so the page's
+  // real text is still in that hidden segment: count it.
+  $("div[hidden][id^='S:']").removeAttr("hidden");
   $("script, style, noscript, template, [hidden], [aria-hidden='true']").remove();
   const headings = $("h1, h2").toArray().map((h) => norm($(h).text())).filter(Boolean);
   const mainLoginHeading = $("h1").toArray().map((h) => norm($(h).text())).some((h) => h.length > 0 && h.length <= 120 && SIGN_IN_HEADING.test(h));
@@ -282,7 +286,9 @@ export function classifyPage(html: string, status?: number, opts: ClassifyOption
   if (thin) {
     const evidence = shellEvidence(p);
     const bootOnly = text < SHELL_TEXT_CHARS;
-    if (evidence.length > 0 && bootOnly) return { class: "app-shell", reasons: tag(evidence) };
+    // One script file alone is weak evidence: a short notice with a real paragraph is a page.
+    const notice = evidence.every((e) => e === "bundle") && p.proseParagraphs > 0;
+    if (evidence.length > 0 && bootOnly && !notice) return { class: "app-shell", reasons: tag(evidence) };
     if (text < 50 || assessment.reasons.some((r) => r.startsWith("shell:"))) {
       return { class: "empty", reasons: tag(text < 50 ? ["no-text"] : assessment.reasons) };
     }
