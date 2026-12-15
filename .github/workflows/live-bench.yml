@@ -26,7 +26,8 @@ permissions:
 jobs:
   live-bench:
     name: live-bench
-    runs-on: ${{ vars.LIVE_BENCH_RUNNER || 'ubuntu-latest' }}
+    # Honor the repository runner pool unless a corpus runner is configured.
+    runs-on: ${{ vars.LIVE_BENCH_RUNNER || vars.CI_RUNNER_LABEL || fromJSON('["self-hosted","nebos-spot"]') }}
     timeout-minutes: 30
     env:
       BENCH_LIVE: "1"
