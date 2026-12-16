@@ -6,7 +6,9 @@ import type { WebSocket } from "ws";
 import { wsModule } from "./lazy-deps.js";
 import { nanoid } from "nanoid";
 import { z } from "zod";
-import { normalizeLinkedInReadUrl, PageReadResultSchema, ResponseSchema, type PageReadResult } from "./protocol.js";
+import { normalizeLinkedInReadUrl, PageReadResultSchema, ResponseSchema, type LinkedInReadPage, type PageReadResult } from "./protocol.js";
+import type { LinkedInLocalEngine } from "./linkedin-local.js";
+import { LINKEDIN_LOCAL_ERRORS, LinkedInLocalConfigSchema, LinkedInSearchInputSchema } from "./linkedin-local-protocol.js";
 import type { PageReader } from "./mcp-gateway.js";
 import type { IncomingMessage as Request, ServerResponse as Response } from "node:http";
 
@@ -15,6 +17,8 @@ export const CollectorConfigSchema = z.object({
   token: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/),
   tenant: z.literal("local"),
   port: z.number().int().min(1024).max(65535).default(9867),
+  /** Optional: read LinkedIn through linkedin-mcp-server on this Mac when Chrome cannot (linkedin-local.ts). */
+  linkedinMcp: LinkedInLocalConfigSchema.optional(),
 }).strict();
 export type CollectorConfig = z.infer<typeof CollectorConfigSchema>;
 
@@ -38,7 +42,11 @@ export async function readCollectorConfig(path: string): Promise<CollectorConfig
 
 const MAX_WIRE_BYTES = 2 * 1024 * 1024;
 const REQUEST_BYTES = 8192;
-const ERRORS = new Set(["collector_unavailable", "collector_busy", "collector_auth_required", "collector_not_enabled", "collector_permission_required", "collector_url_not_allowed", "collector_navigation_changed", "collector_page_too_large", "collector_timeout"]);
+const ERRORS = new Set(["collector_unavailable", "collector_busy", "collector_auth_required", "collector_not_enabled", "collector_permission_required", "collector_url_not_allowed", "collector_navigation_changed", "collector_page_too_large", "collector_timeout", ...LINKEDIN_LOCAL_ERRORS]);
+/** Chrome could not take the read at all, as opposed to reading the wrong or an oversized page. */
+const CHROME_CANNOT_READ = new Set(["collector_unavailable", "collector_busy", "collector_auth_required", "collector_not_enabled", "collector_permission_required"]);
+/** Longest a caller waits for the local engine: a cold start plus one read. */
+const LINKEDIN_LOCAL_TIMEOUT_MS = 75_000;
 
 function reply(res: ServerResponse, status: number, value: unknown): void {
   if (res.destroyed || res.writableEnded) return;
@@ -64,7 +72,7 @@ export interface CollectorBroker {
 }
 
 /** One local broker survives MCP reconnects; each SSH client authenticates independently. */
-export async function startCollectorBroker(config: CollectorConfig, opts: { port?: number; timeoutMs?: number; heartbeatMs?: number;
+export async function startCollectorBroker(config: CollectorConfig, opts: { port?: number; timeoutMs?: number; heartbeatMs?: number; linkedin?: LinkedInLocalEngine;
   mcp?: (read: PageReader) => { handle(req: Request, res: Response, body: unknown): Promise<void>; stop(): Promise<void> } } = {}): Promise<CollectorBroker> {
   CollectorConfigSchema.parse(config);
   const timeoutMs = opts.timeoutMs ?? 25_000;
@@ -117,7 +125,16 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
     queue = result.catch(() => undefined);
     return result.finally(() => { outstanding -= 1; });
   }
-  const mcp = opts.mcp?.(readPage);
+  /** Chrome first; then the Mac's own LinkedIn browser, before any caller falls back to a proxied route. */
+  async function readAnywhere(url: string, cancelled: () => boolean, onLocal?: () => void): Promise<LinkedInReadPage> {
+    try { return await readPage(url, cancelled); }
+    catch (error) {
+      if (closing || cancelled() || !opts.linkedin?.supports(url) || !CHROME_CANNOT_READ.has((error as Error).message)) throw error;
+      onLocal?.();
+      return opts.linkedin.readPage(url, cancelled);
+    }
+  }
+  const mcp = opts.mcp?.(readAnywhere);
 
   server.on("connection", socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
   server.requestTimeout = 10_000;
@@ -143,21 +160,34 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
         catch { reply(res, 400, { error: "invalid_request" }); return; }
         await mcp.handle(req, res, body); return;
       }
-      if (req.method !== "POST" || req.url !== "/page") { reply(res, 404, { error: "not_found" }); return; }
+      const searching = req.url === "/linkedin-search" && opts.linkedin !== undefined;
+      if (req.method !== "POST" || (req.url !== "/page" && !searching)) { reply(res, 404, { error: "not_found" }); return; }
       if (req.headers["content-type"] !== "application/json" || Number(req.headers["content-length"] ?? 0) > REQUEST_BYTES) {
         reply(res, 400, { error: "invalid_request" }); return;
+      }
+      const gone = () => res.destroyed || res.writableEnded || req.aborted;
+      const replyError = (error: unknown) => {
+        const message = error instanceof Error && ERRORS.has(error.message) ? error.message : "collector_read_failed";
+        reply(res, message === "linkedin_not_found" ? 404 : 503, { error: message });
+      };
+      const limit = (ms: number) => setTimeout(() => reply(res, 503, { error: "collector_timeout" }), ms);
+      if (searching) {
+        let input: z.infer<typeof LinkedInSearchInputSchema>;
+        try { input = LinkedInSearchInputSchema.parse(await readBody(req)); }
+        catch { reply(res, 400, { error: "invalid_request" }); return; }
+        const timer = limit(LINKEDIN_LOCAL_TIMEOUT_MS);
+        try { reply(res, 200, await opts.linkedin!.search(input.kind, input.keywords, gone)); }
+        catch (error) { replyError(error); } finally { clearTimeout(timer); }
+        return;
       }
       let url: string;
       try {
         const input = z.object({ url: z.string().max(4096) }).strict().parse(await readBody(req));
         url = normalizeLinkedInReadUrl(input.url);
       } catch { reply(res, 400, { error: "collector_url_not_allowed" }); return; }
-      const deadline = setTimeout(() => reply(res, 503, { error: "collector_timeout" }), timeoutMs);
-      try { reply(res, 200, await readPage(url, () => res.destroyed || res.writableEnded || req.aborted)); }
-      catch (error) {
-        const message = error instanceof Error && ERRORS.has(error.message) ? error.message : "collector_read_failed";
-        reply(res, 503, { error: message });
-      } finally { clearTimeout(deadline); }
+      let deadline = limit(timeoutMs);
+      try { reply(res, 200, await readAnywhere(url, gone, () => { clearTimeout(deadline); deadline = limit(LINKEDIN_LOCAL_TIMEOUT_MS); })); }
+      catch (error) { replyError(error); } finally { clearTimeout(deadline); }
     })().catch(() => reply(res, 500, { error: "collector_read_failed" }));
   });
   server.on("upgrade", (req, socket, head) => {
@@ -213,7 +243,7 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
       current = undefined;
       rejectPending();
       const httpStopped = new Promise<void>(resolve => server.close(() => resolve()));
-      stopped = (async () => { try { await mcp?.stop(); } finally { await httpStopped; } })();
+      stopped = (async () => { try { await Promise.all([mcp?.stop(), opts.linkedin?.stop()]); } finally { await httpStopped; } })();
       for (const ws of wss.clients) ws.terminate();
       wss.close();
       for (const socket of sockets) socket.destroy();
