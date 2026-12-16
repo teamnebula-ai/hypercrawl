@@ -104,10 +104,28 @@ schools, connections lists and member-ID profiles (`/in/AC…`) skip step 2. A
 `local-browser` profile leaves `connectionsUrl` out when it did not see the link, so a
 missing field does not mean the member hides the list.
 
+`hypercrawl_search` uses LinkedIn's own search for a query with `site:linkedin.com/in` or
+`site:linkedin.com/company` and plain words. Our SearXNG node goes first, then LinkedIn,
+then the other engines. Results say `provider: "linkedin"`. A named `provider`, a `context`
+hint or any other search operator keeps the web engines.
+
 These reads use a real person's LinkedIn account. The broker runs one at a time, stops at
 the daily limit, and waits 15 minutes after a sign-in or rate-limit answer. Only people
 search, company search, profiles and companies are reachable. Messages and invitations are not.
 The package version is pinned because a newer browser can lock older ones out of the profile.
+
+### Reaching it from the hosted server
+
+The hosted server cannot see the Mac by itself. It needs a tunnel from the Mac and three
+settings on the server:
+
+```sh
+ssh -N -R 127.0.0.1:9870:127.0.0.1:9867 <server>
+```
+
+`HYPERCRAWL_COLLECTOR_URL=http://127.0.0.1:9870`, `HYPERCRAWL_COLLECTOR_TOKEN` (the token in
+`collector.json`) and `HYPERCRAWL_COLLECTOR_TENANT=local`. Only that tenant's requests reach
+the Mac. With the Mac off, the connection is refused at once and reads use the server profile.
 
 ## Three ways to connect LinkedIn
 

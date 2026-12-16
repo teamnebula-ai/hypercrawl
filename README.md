@@ -63,7 +63,8 @@ LinkedIn uses the signed-in Chrome profile through Collector. When the Collector
 
 **LinkedIn without IPRoyal.** When Chrome is not connected, the Collector can read named profiles and
 companies through [linkedin-mcp-server](https://github.com/stickerdaniel/linkedin-mcp-server) on the same
-Mac (`source: "local-browser"`), over the Mac's own connection. It stays off until `linkedinMcp` is set in
+Mac (`source: "local-browser"`), over the Mac's own connection. `hypercrawl_search` uses it for
+`site:linkedin.com/in` and `site:linkedin.com/company` queries. It stays off until `linkedinMcp` is set in
 `collector.json`. See [setup](docs/linkedin-current-profile.md#the-macs-own-linkedin-browser-no-proxy).
 
 Self-hosted, cookie-aware web automation for crawling, extraction and MCP tools. HyperCrawl combines rendered browsers, reusable extraction templates, a budgeted acquisition ladder and configured platform providers. Authenticated operations use the session and account capabilities available to the selected entrypoint.
