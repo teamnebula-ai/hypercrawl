@@ -150,7 +150,7 @@ serves scoped research keys), `HYPERCRAWL_TOOLSETS=all` (the full pre-toolset li
 Notes on specific tools:
 - Site crawls (`mode=site` / `hypercrawl_crawl_site`): every page carries `contentHash` (markdown) or `dataHash` (data); pass `previousHashes` to classify new/changed/unchanged plus a top-level `removed`. `track=true` (optional `trackAs`) stores the baseline per stream in Postgres and returns a `tracking` summary; it needs `DATABASE_URL` and reports the failure without it.
 - Saved logins (`hypercrawl_auth`, `auth` toolset) are wired only under `hypercrawl serve`, where the session store lives; elsewhere they report that they are unwired rather than returning an empty list.
-- `hypercrawl_metrics` / `_events` / `_speed` read an in-process ring (`HYPERCRAWL_EVENT_RING`, default 500). `speed` reports slot-seconds, not wall-clock time.
+- `hypercrawl_metrics` / `_events` / `_speed` read an in-process ring (`HYPERCRAWL_EVENT_RING`, default 500). `speed` reports slot-seconds, not wall-clock time. `metrics` also has an `extension` section: the Chrome extension's error rate, failure reasons and p50/p95 time.
 
 ## Upgrading: legacy tool names (breaking change)
 

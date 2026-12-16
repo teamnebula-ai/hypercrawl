@@ -28,6 +28,7 @@ import { publicCrawlInput } from "./public-crawl.js";
 import { UnsafePublicUrl } from "./public-fetch.js";
 import { egressRefusal } from "./egress-url.js";
 import { SearchFailure } from "./search-measurement.js";
+import { extensionEventsInput, type ExtensionSample } from "./extension-metrics.js";
 import { isInstagramAccountsPath, isInstagramProxyPath } from "./instagram-accounts.js";
 
 /** REST search returns a small, predictable page unless the caller opts in to more. */
@@ -135,6 +136,8 @@ export interface RestFacadeDeps {
   verifySession?: (input: { domain: string; cookies: Cookie[] }) => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Fired after a verified save. Domain, count, and time only. */
   onSessionSaved?: (notice: { domain: string; cookieCount: number; savedAt: string }) => void | Promise<void>;
+  /** Keeps the ambient tenant's POST /v1/extension/events for hypercrawl_metrics. Absent -> 503. */
+  recordExtensionAttempts?: (samples: ExtensionSample[]) => void;
   /**
    * "Save <site> login" for every other site: the login also goes into the
    * tenant's persistent (domain, account) server profile (site-seed.ts) before
@@ -552,6 +555,15 @@ export async function handleRest(req: RestRequest, deps: RestFacadeDeps): Promis
     const pageDatasets = deps.pageDatasets;
     const { datasetId, itemCount, expiresAt } = await run(() => pageDatasets.create(parsed.value));
     return ok({ datasetId, itemCount, expiresAt });
+  }
+
+  if (method === "POST" && path === "/v1/extension/events") {
+    if (!deps.recordExtensionAttempts) return fail(503, "extension metrics unavailable");
+    const parsed = extensionEventsInput.safeParse(req.body);
+    if (!parsed.success) return fail(400, `invalid events: ${parsed.error.issues[0]?.path.join(".") || "body"} ${parsed.error.issues[0]?.message ?? ""}`.trim());
+    const { events, version } = parsed.data;
+    await run(async () => deps.recordExtensionAttempts!(events.map(({ flow, ...event }) => ({ name: flow, ...event, version }))));
+    return ok({ recorded: events.length });
   }
 
   const datasetRead = method === "GET" ? DATASET_PATH.exec(path) : null;

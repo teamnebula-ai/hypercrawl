@@ -109,6 +109,7 @@ import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } f
 import { withBrowserContext } from "./browser-gate.js";
 import { ledgerSpend, type SpendSink } from "./spend-ledger.js";
 import { isQuotaExceeded, quotaToolResult } from "./quota.js";
+import { extensionRing } from "./extension-metrics.js";
 import { compactToolList } from "./tool-list-compact.js";
 
 export interface FetchOpts {
@@ -1486,6 +1487,9 @@ export function createServer(deps: ServerDeps): McpServer {
     get sessionNotices() {
       return sessionNotices.for(deps.tenantId);
     },
+    get extension() {
+      return extensionRing(deps.tenantId);
+    },
     version: deps.version,
     ...(deps.doctor ? { doctor: deps.doctor } : {}),
   });
@@ -2370,6 +2374,7 @@ export function createServer(deps: ServerDeps): McpServer {
   return server;
 }
 
+export { trackExtensionRequest } from "./extension-metrics.js";
 export { handleRest, createRestFacade, type RestFacadeDeps, type RestRequest, type RestResponse } from "./rest-facade.js";
 export { egressRefusal, egressUrl } from "./egress-url.js";
 export { buildRestFacadeDeps, buildHealthReporter, probeSearxng, REST_OPENAPI_SPEC } from "./rest-wiring.js";

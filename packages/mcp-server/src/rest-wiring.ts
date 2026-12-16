@@ -11,6 +11,7 @@ import { assignAccountProxy } from "./account-proxy.js";
 import { buildLinkedInSessionSeeder } from "./linkedin-seed.js";
 import { buildSiteSessionSeeder, createSiteProfiles } from "./site-seed.js";
 import { processSessionNoticeStore } from "./ops-tools.js";
+import { extensionRing } from "./extension-metrics.js";
 import type { CleanupStatus } from "./profile-cleanup.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import {
@@ -282,6 +283,23 @@ export const REST_OPENAPI_SPEC = {
           "403": { description: "key lacks the datasets scope" },
           "404": { description: "no such dataset for this key's tenant" },
           "503": { description: "run storage is not enabled on this server" },
+        },
+      },
+    },
+    "/v1/extension/events": {
+      post: {
+        summary: "Report how the Collector extension's saves and scrapes went",
+        description:
+          "The extension sends each attempt's flow, time taken and, when it failed, a reason from a fixed list. " +
+          "Up to 50 events per call. hypercrawl_metrics shows the result under `extension.attempts`.",
+        requestBody: { required: true, content: { "application/json": { schema: {
+          type: "object", required: ["version", "events"],
+          properties: { version: { type: "string" }, events: { type: "array", maxItems: 50, items: { type: "object" } } },
+        } } } },
+        responses: {
+          "200": { description: "recorded: how many events were kept" },
+          "400": { description: "malformed events" },
+          "401": { description: "bad API key" },
         },
       },
     },
@@ -893,6 +911,10 @@ export function buildRestFacadeDeps(
         savedAt: notice.savedAt,
         verified: true,
       });
+    },
+    recordExtensionAttempts: (samples) => {
+      const ring = extensionRing(deps.tenantId);
+      for (const sample of samples) ring.attempt(sample);
     },
     // "Save <site> login" for every other site also seeds the tenant's
     // (domain, account) server profile. Off unless a profile directory is set.

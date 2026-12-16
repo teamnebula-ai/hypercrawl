@@ -9,6 +9,7 @@ import { buildRestFacadeDeps, buildHealthReporter, probeSearxng, profileStorageH
 import { __resetDataPathObservations } from "@hypercrawl/core";
 import { handleRest } from "./rest-facade.js";
 import { processSessionNoticeStore } from "./ops-tools.js";
+import { extensionRing } from "./extension-metrics.js";
 import type { ServerDeps } from "./index.js";
 import { mapProfile } from "@hypercrawl/platforms";
 
@@ -1069,6 +1070,16 @@ it("serves /v1/sessions from the injected session store, and documents the route
       kind: "session.saved", domain: "example.com", cookieCount: 1, verified: true,
     })]);
     expect(JSON.stringify(notices)).not.toContain("fixture-secret");
+  });
+
+  it("keeps the extension's reported attempts for the calling tenant", async () => {
+    const tenant = `extension-events-${crypto.randomUUID()}`;
+    const rest = buildRestFacadeDeps({ ...fakeDeps(""), get tenantId() { return tenant; } }, { authDisabled: true });
+    const report = (body: unknown) => handleRest({ method: "POST", path: "/v1/extension/events", headers: {}, remoteAddress: "127.0.0.1", body }, rest);
+    const event = { flow: "save_login", at: 1, ms: 5, reason: "network", site: "reddit.com" };
+    expect(await report({ version: "0.9.3", events: [event] })).toEqual({ status: 200, json: { recorded: 1 } });
+    expect(await report({ version: "0.9.3", events: [{ ...event, cookies: [] }] })).toMatchObject({ status: 400 });
+    expect(extensionRing(tenant).summary().attempts).toMatchObject({ total: 1, reasons: { network: 1 }, failingSites: { "reddit.com": 1 } });
   });
 
   it("leaves sessions unwired when the server has no session store", () => {
