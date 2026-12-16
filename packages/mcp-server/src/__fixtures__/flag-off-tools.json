@@ -2511,7 +2511,7 @@
   },
   {
    "name": "hypercrawl_metrics",
-   "description": "Aggregate acquisition metrics for this process: per-rung success rate, cost, and latency. Use it to see which ladder rung is actually carrying traffic and what it costs.",
+   "description": "Aggregate acquisition metrics for this process: per-rung success rate, cost, and latency. Use it to see which ladder rung is actually carrying traffic and what it costs. `extension` is the Chrome extension's error rate, failure reasons and p50/p95 time.",
    "inputSchema": {
     "type": "object",
     "properties": {}
