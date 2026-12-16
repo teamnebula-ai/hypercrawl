@@ -2,13 +2,14 @@
 // and save them on the hosted HyperCrawl server as a dataset for the API key's
 // tenant. The server deletes it 72 hours later. Plain ES module, no build step.
 import { checkServerUrl, sessionDomainForUrl } from "./capture.js";
+import { failure, postJson } from "./server.js";
 import { extractPageRows } from "./page-extract.js";
 import { extractLinkedInRows, isLinkedInListUrl } from "./linkedin-extract.js";
 
 const defaultTime = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 /** Extract and upload. Only page text and links leave Chrome: never cookies or HTML. */
-export async function scrapePage({ scripting, storage, tabId, tabUrl, fetchFn = fetch, formatTime = defaultTime }) {
+export async function scrapePage({ scripting, storage, tabId, tabUrl, fetchFn, formatTime = defaultTime }) {
   if (!sessionDomainForUrl(tabUrl)) throw new Error("Open a website to scrape it.");
   const s = await storage.get(["serverUrl", "apiKey"]);
   if (!s.serverUrl || !s.apiKey) {
@@ -23,18 +24,15 @@ export async function scrapePage({ scripting, storage, tabId, tabUrl, fetchFn = 
   const frames = await scripting.executeScript(injection);
   const page = frames && frames[0] && frames[0].result;
   if (!page || !Array.isArray(page.rows) || page.rows.length === 0) {
-    throw new Error("No list or table found on this page.");
+    throw failure("nothing_found", "No list or table found on this page.");
   }
-  const res = await fetchFn(`${base}/v1/datasets`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${s.apiKey}` },
-    body: JSON.stringify({ sourceUrl: page.url, title: page.title, kind: page.kind, rows: page.rows }),
+  const body = await postJson(`${base}/v1/datasets`, {
+    // Never retried: a second upload would be a second dataset.
+    apiKey: s.apiKey, ...(fetchFn ? { fetchFn } : {}),
+    body: { sourceUrl: page.url, title: page.title, kind: page.kind, rows: page.rows },
+    explain: (status, detail) => `HyperCrawl answered ${status}: ${detail}`,
   });
-  let body = null;
-  try { body = await res.json(); } catch { /* a proxy error page is not JSON; the status still says what happened */ }
-  if (!res.ok || !body || typeof body.datasetId !== "string") {
-    throw new Error(`HyperCrawl answered ${res.status}: ${(body && body.error) || res.statusText || "no reason given"}`);
-  }
+  if (typeof body.datasetId !== "string") throw failure("other", "HyperCrawl answered without a dataset id.");
   const noun = body.itemCount === 1 ? "row" : "rows";
   return {
     message: `Saved ${body.itemCount} ${noun} as dataset ${body.datasetId}, deleted ${formatTime(body.expiresAt)}.`,

@@ -4,6 +4,7 @@
 // bridge (cookies.pull), the allowlist and the generic Save still refuse
 // LinkedIn (see refuseLinkedInCookies in capture.js). Plain ES module.
 import { checkServerUrl, isLinkedInDomain, mapCookie } from "./capture.js";
+import { failure, postJson } from "./server.js";
 
 /** At most one automatic re-send per this many milliseconds. */
 export const REFRESH_MS = 10 * 60_000;
@@ -14,31 +15,23 @@ async function collectLinkedInCookies(cookiesApi) {
   const raw = await cookiesApi.getAll({ domain: "linkedin.com" });
   const cookies = raw.filter(c => isLinkedInDomain(c.domain)).map(mapCookie);
   if (!cookies.some(c => c.name === "li_at" && c.value)) {
-    throw new Error("Sign in to LinkedIn in this Chrome profile first, then save again.");
+    throw failure("no_cookies", "Sign in to LinkedIn in this Chrome profile first, then save again.");
   }
   return cookies;
 }
 
 /** Send this Chrome's LinkedIn login to the server and remember that it was saved. */
-export async function saveLinkedInLogin({ cookiesApi, storage, userAgent, fetchFn = fetch, now = Date.now() }) {
+export async function saveLinkedInLogin({ cookiesApi, storage, userAgent, fetchFn, now = Date.now() }) {
   const s = await storage.get(["serverUrl", "apiKey", "savedAt"]);
   if (!s.serverUrl || !s.apiKey) {
     throw new Error("Add a hosted server and API key under Settings first. LinkedIn logins are saved only to a server.");
   }
   const base = checkServerUrl(s.serverUrl);
   const cookies = await collectLinkedInCookies(cookiesApi);
-  const res = await fetchFn(`${base}/v1/sessions`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${s.apiKey}` },
-    body: JSON.stringify({ domain: "linkedin.com", cookies, userAgent }),
+  await postJson(`${base}/v1/sessions`, {
+    apiKey: s.apiKey, retry: true, body: { domain: "linkedin.com", cookies, userAgent }, ...(fetchFn ? { fetchFn } : {}),
+    explain: (status, detail) => `HyperCrawl answered ${status}: ${detail}`,
   });
-  let body = null;
-  try {
-    body = await res.json();
-  } catch {
-    // A proxy error page is not JSON; the status still says what happened.
-  }
-  if (!res.ok) throw new Error(`HyperCrawl answered ${res.status}: ${(body && body.error) || res.statusText || "no reason given"}`);
   await storage.set({
     linkedinSaved: true,
     linkedinRefreshAt: now,

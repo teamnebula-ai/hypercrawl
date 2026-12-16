@@ -1,6 +1,7 @@
 // Cookie capture shared by the popup (push to a HyperCrawl server) and the
 // background worker (answer cookies.pull over the local bridge). Plain ES
 // module: the extension loads unpacked, with no build step.
+import { postJson } from "./server.js";
 
 /** chrome.cookies sameSite -> the bridge Cookie shape. */
 function mapSameSite(s) {
@@ -95,32 +96,22 @@ export async function collectSiteCookies(cookiesApi, pageUrl, domain) {
 }
 
 /** POST the cookies to the server's /v1/sessions. Returns the saved counts. */
-export async function pushSession({ serverUrl, apiKey, domain, cookies, userAgent, localStorage, enrollPool = false, fetchFn = fetch }) {
+export async function pushSession({ serverUrl, apiKey, domain, cookies, userAgent, localStorage, enrollPool = false, fetchFn }) {
   refuseLinkedInCookies(domain, cookies);
   const base = checkServerUrl(serverUrl);
   if (!apiKey) throw new Error("Set your HyperCrawl API key first.");
-  const res = await fetchFn(`${base}/v1/sessions`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+  const body = await postJson(`${base}/v1/sessions`, {
+    apiKey, retry: true, ...(fetchFn ? { fetchFn } : {}),
     // userAgent and localStorage let the server seed its browser profile as this browser.
-    body: JSON.stringify({
+    body: {
       domain, cookies, ...(userAgent ? { userAgent } : {}), ...(localStorage && localStorage.length ? { localStorage } : {}),
       // Opt-in: the server also enrolls this login in its account pool (never sent unless checked).
       ...(enrollPool ? { enrollPool: true } : {}),
-    }),
+    },
+    explain: (status, detail) => status === 401 ? `Wrong account or API key: ${detail}`
+      : status === 422 ? `Verify failed: ${detail}`
+      : `Upload error: HyperCrawl answered ${status}: ${detail}`,
   });
-  let body = null;
-  try {
-    body = await res.json();
-  } catch {
-    // A proxy error page is not JSON; the status below still says what happened.
-  }
-  if (!res.ok) {
-    const detail = (body && body.error) || res.statusText || "no reason given";
-    if (res.status === 401) throw new Error(`Wrong account or API key: ${detail}`);
-    if (res.status === 422) throw new Error(`Verify failed: ${detail}`);
-    throw new Error(`Upload error: HyperCrawl answered ${res.status}: ${detail}`);
-  }
   // The server's pool entry (platform and label) comes back only when it was enrolled.
   // verify is the live sign-in result. It is not inside saved, and it carries no cookies.
   return { ...body.saved, ...(body.verify ? { verify: body.verify } : {}), ...(body.pool ? { pool: body.pool } : {}) };

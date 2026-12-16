@@ -72,6 +72,10 @@ API key, upload error, verify failed). Only a verified save adds the site to
 the local bridge allowlist, so a HyperCrawl process on this machine can pull it
 with `hypercrawl auth save <site>`.
 
+A save waits up to 2 minutes for the server. If the server could not be reached, as
+during a deploy, it tries once more after 2 seconds. A scrape is never repeated, because
+that could save the rows twice.
+
 The same post sends Chrome's user agent and the open tab's localStorage
   (top frame, the site's own https origin, at most 200 keys and 256 KB), so the
   server can sign in its own browser profile for that site and account and

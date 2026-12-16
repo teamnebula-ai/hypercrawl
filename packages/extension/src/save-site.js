@@ -1,6 +1,7 @@
 // One-tap Save for the popup: it adapts to the open tab, and Save makes that
 // site's login available to HyperCrawl. Plain ES module, no build step.
 import { collectSiteCookies, isLinkedInDomain, pushSession, refuseLinkedInCookies } from "./capture.js";
+import { failure } from "./server.js";
 
 function ago(ms) {
   const min = Math.round(ms / 60_000);
@@ -124,12 +125,12 @@ export async function collectSiteStorage({ scripting, tabId, domain }) {
 function uploadFailure(err) {
   const message = err instanceof Error ? err.message : String(err);
   if (/^(Not paired|Wrong account|Verify failed|Upload error)/.test(message)) throw err instanceof Error ? err : new Error(message);
-  throw new Error(`Upload error: ${message}`);
+  throw failure(err?.reason ?? "other", `Upload error: ${message}`);
 }
 
 export async function saveSite({ cookiesApi, storage, tabUrl, domain, fetchFn, userAgent, localStorage, enrollPool = false, now = Date.now() }) {
   const cookies = await collectSiteCookies(cookiesApi, tabUrl, domain);
-  if (cookies.length === 0) throw new Error(`No cookies for ${domain}. Sign in to ${domain} first.`);
+  if (cookies.length === 0) throw failure("no_cookies", `No cookies for ${domain}. Sign in to ${domain} first.`);
 
   const s = await storage.get(["allow", "serverUrl", "apiKey", "savedAt"]);
   if (!s.serverUrl || !s.apiKey) {
@@ -147,7 +148,7 @@ export async function saveSite({ cookiesApi, storage, tabUrl, domain, fetchFn, u
   }
   if (!saved.verify || saved.verify.ok !== true) {
     const reason = saved.verify && saved.verify.reason ? saved.verify.reason : "the server did not confirm the login";
-    throw new Error(`Verify failed: ${reason}`);
+    throw failure("not_signed_in", `Verify failed: ${reason}`);
   }
   const noun = saved.cookieCount === 1 ? "cookie" : "cookies";
   const dropped = saved.droppedOversized.length ? `\nLeft out (over 4 KB): ${saved.droppedOversized.join(", ")}` : "";
