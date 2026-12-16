@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import WebSocket from "ws";
 import { mkdtemp, writeFile, chmod, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizeLinkedInReadUrl } from "./protocol.js";
-import { readCollectorConfig, startCollectorBroker, type CollectorBroker } from "./collector.js";
+import { CollectorConfigSchema, readCollectorConfig, startCollectorBroker, type CollectorBroker } from "./collector.js";
+import type { LinkedInLocalEngine } from "./linkedin-local.js";
 
 const config = { extensionId: "abcdefghijklmnopabcdefghijklmnop", token: "t".repeat(48), tenant: "local" as const, port: 9867 };
 const cleanup: Array<() => Promise<unknown>> = [];
@@ -167,4 +168,69 @@ it.each([
   "https://www.linkedin.com/company/team-nebula/admin/dashboard/",
 ])("allows LinkedIn operational page reads %s", (url) => {
   expect(normalizeLinkedInReadUrl(url)).toBe(url);
+});
+
+describe("Collector broker with the local LinkedIn engine", () => {
+  const profile = "https://www.linkedin.com/in/example/";
+  const localPage = (url: string) => ({ ...page(url), source: "local-browser" as const, authenticated: true as const });
+  async function withEngine(over: { readPage?: Mock<LinkedInLocalEngine["readPage"]> } = {}) {
+    const engine = { supports: (url: string) => url === profile, readPage: vi.fn(async (url: string) => localPage(url)),
+      search: vi.fn<LinkedInLocalEngine["search"]>(async () => ({ url: "https://www.linkedin.com/search/results/people/?keywords=x", results: [{ title: "Jane", url: profile }] })), stop: vi.fn(async () => {}), ...over };
+    const broker = await startCollectorBroker(config, { port: 0, timeoutMs: 500, linkedin: engine });
+    cleanup.push(() => broker.stop());
+    return { engine, broker };
+  }
+  const search = (broker: CollectorBroker, value: unknown, headers = {}) => fetch(`http://127.0.0.1:${broker.port}/linkedin-search`, {
+    method: "POST", body: JSON.stringify(value), headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json", ...headers } });
+
+  it("uses Chrome when it answers, and the engine only when Chrome cannot", async () => {
+    const { engine, broker } = await withEngine();
+    expect(await (await post(broker, { url: profile })).json()).toEqual(localPage(profile));
+    const ws = await connect(broker);
+    let reply: object = { ok: true, result: page(profile) };
+    ws.on("message", raw => ws.send(JSON.stringify({ id: JSON.parse(String(raw)).id, ...reply })));
+    expect(await (await post(broker, { url: profile })).json()).toEqual(page(profile));
+    expect(engine.readPage).toHaveBeenCalledTimes(1);
+    reply = { ok: false, error: "collector_auth_required" };
+    expect(await (await post(broker, { url: profile })).json()).toEqual(localPage(profile));
+    reply = { ok: false, error: "collector_page_too_large" };
+    expect((await post(broker, { url: profile })).status).toBe(503);
+    expect(engine.readPage).toHaveBeenCalledTimes(2);
+  });
+  it("leaves pages the engine cannot read to the server profile, and passes on its own failures", async () => {
+    const { engine, broker } = await withEngine({ readPage: vi.fn(async () => { throw new Error("linkedin_local_daily_limit"); }) });
+    const feed = await post(broker);
+    expect([feed.status, await feed.json()]).toEqual([503, { error: "collector_unavailable" }]);
+    expect(engine.readPage).not.toHaveBeenCalled();
+    const limited = await post(broker, { url: profile });
+    expect([limited.status, await limited.json()]).toEqual([503, { error: "linkedin_local_daily_limit" }]);
+  });
+  it("answers 404 for a profile LinkedIn does not have, so no other route retries it", async () => {
+    const { broker } = await withEngine({ readPage: vi.fn(async () => { throw new Error("linkedin_not_found"); }) });
+    expect((await post(broker, { url: profile })).status).toBe(404);
+  });
+  it("searches behind the same gates, with a closed set of arguments", async () => {
+    const { engine, broker } = await withEngine();
+    expect(await (await search(broker, { kind: "people", keywords: "Jane Doe" })).json()).toMatchObject({ results: [{ title: "Jane", url: profile }] });
+    expect(engine.search.mock.calls[0]!.slice(0, 2)).toEqual(["people", "Jane Doe"]);
+    for (const bad of [{ kind: "messages", keywords: "x" }, { kind: "people", keywords: "" }, { kind: "people", keywords: "x".repeat(201) }, { kind: "people", keywords: "x", tool: "send_message" }]) {
+      expect((await search(broker, bad)).status).toBe(400);
+    }
+    expect((await search(broker, { kind: "people", keywords: "x" }, { authorization: "Bearer wrong" })).status).toBe(401);
+    expect((await search(broker, { kind: "people", keywords: "x" }, { origin: "https://evil.test" })).status).toBe(401);
+    expect(engine.search).toHaveBeenCalledTimes(1);
+  });
+  it("has no search route without the engine, and stops the engine with the broker", async () => {
+    expect((await search(await fixture(), { kind: "people", keywords: "x" })).status).toBe(404);
+    const { engine, broker } = await withEngine();
+    await broker.stop();
+    expect(engine.stop).toHaveBeenCalledTimes(1);
+  });
+  it("accepts the engine settings only with an absolute command and a bounded limit", () => {
+    expect(CollectorConfigSchema.parse({ ...config, linkedinMcp: { command: "/opt/uvx" } }).linkedinMcp).toEqual({ command: "/opt/uvx", dailyLimit: 80 });
+    expect(CollectorConfigSchema.parse(config).linkedinMcp).toBeUndefined();
+    for (const linkedinMcp of [{ command: "uvx" }, { command: "/opt/uvx", dailyLimit: 0 }, { command: "/opt/uvx", dailyLimit: 500 }, { command: "/opt/uvx", args: ["x"] }]) {
+      expect(CollectorConfigSchema.safeParse({ ...config, linkedinMcp }).success).toBe(false);
+    }
+  });
 });
