@@ -103,7 +103,8 @@ import { CapabilityMemory, SnapshotStore, AccountStore, type Registry } from "@h
 import { buildAccountCaptures } from "./account-capture.js";
 import type { Template } from "@hypercrawl/shared";
 import type { Cookie } from "@hypercrawl/bridge";
-import { extractLinkedInConnectionsUrl, extractLinkedInPeople, isLinkedInPeopleSearchUrl, linkedInJobFields } from "@hypercrawl/bridge";
+import { linkedInJobFields, linkedInPageFields } from "@hypercrawl/bridge";
+import { buildLinkedInSearcher } from "./collector-client.js";
 import { runDataAcquire, defaultAcquireMaxUsd, capabilityStoreFor, createPageMemo } from "./acquire-tool.js";
 import { normalizeExtract, normalizeAgent, normalizeVision, normalizeSomRung } from "./rung-runners.js";
 import { withBrowserContext } from "./browser-gate.js";
@@ -1165,7 +1166,8 @@ export function createServer(deps: ServerDeps): McpServer {
       "A profile read returns that member's connectionsUrl; reading it (/search/results/people/?connectionOf=[\"<member id>\"], " +
       "optional network and page 1-100) returns people[] with name, headline, location, degree and profile URL. " +
       "Cookies stay in Chrome. Requires approved LinkedIn page access and a connected Collector. " +
-      "When the Collector is not connected, reads the page in this tenant's LinkedIn profile on the server " +
+      "When Chrome is not connected, profiles and companies can come from the same Mac's own LinkedIn browser " +
+      "(source: local-browser); otherwise reads the page in this tenant's LinkedIn profile on the server " +
       "(source: vm-profile), set up once with hypercrawl_auth_login_start platform linkedin. " +
       "Supports feed, profile, company, school, network, and job pages " +
       "(/jobs/view/<id>/, /jobs/search/ including currentJobId, and /jobs/collections/). " +
@@ -1177,9 +1179,7 @@ export function createServer(deps: ServerDeps): McpServer {
       const { html, ...page } = await readLinkedIn(url ?? "https://www.linkedin.com/feed/");
       const result = {
         ...page,
-        ...(isLinkedInPeopleSearchUrl(page.url) ? { people: extractLinkedInPeople(html) } : {}),
-        ...(/\/in\/[\w-]+\/$/.test(page.url) ? { connectionsUrl: extractLinkedInConnectionsUrl(html) } : {}),
-        ...linkedInJobFields(page.url, html),
+        ...linkedInPageFields({ ...page, html }),
       };
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
@@ -1498,6 +1498,7 @@ export function createServer(deps: ServerDeps): McpServer {
     tenantId: deps.tenantId,
     runAcquire: acquireRunner,
     ...(deps.recordSpend ? { recordSpend: deps.recordSpend } : {}),
+    linkedInSearch: buildLinkedInSearcher(process.env, () => deps.tenantId),
     ...(snapshotStore
       ? {
           snapshots: {
