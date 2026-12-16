@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { rollup, type AcquireRecord } from "@hypercrawl/core";
+import type { ExtensionRing } from "./extension-metrics.js";
 
 /**
  * Bounded in-memory record buffer.
@@ -113,6 +114,8 @@ export interface OpsDeps {
   ring: EventRing;
   /** Verified Collector saves for this tenant. Omitted, events stay acquisition-only. */
   sessionNotices?: { recent(n: number): SessionNotice[] };
+  /** This tenant's Collector extension saves and scrapes. Omitted, metrics leave them out. */
+  extension?: Pick<ExtensionRing, "summary">;
   version: string;
   /**
    * One line per configured/missing capability. INJECTED: the capability report
@@ -128,11 +131,15 @@ export function registerOpsTools(server: McpServer, deps: OpsDeps): void {
     {
       description:
         "Aggregate acquisition metrics for this process: per-rung success rate, cost, and " +
-        "latency. Use it to see which ladder rung is actually carrying traffic and what it costs.",
+        "latency. Use it to see which ladder rung is actually carrying traffic and what it costs. " +
+        "`extension` is the Chrome extension's error rate, failure reasons and p50/p95 time.",
       inputSchema: {},
     },
     async () => ({
-      content: [{ type: "text" as const, text: JSON.stringify(rollup(deps.ring.all()), null, 2) }],
+      content: [{
+        type: "text" as const,
+        text: JSON.stringify({ ...rollup(deps.ring.all()), ...(deps.extension ? { extension: deps.extension.summary() } : {}) }, null, 2),
+      }],
     }),
   );
 

@@ -290,7 +290,8 @@ export async function authorizeLegacyRest(
   return identity;
 }
 
-function restKey(req: IncomingMessage): string | null {
+/** The caller's HyperCrawl key: x-api-key first, then the bearer token. */
+export function restKey(req: IncomingMessage): string | null {
   const header = req.headers["x-api-key"];
   const apiKey = Array.isArray(header) ? header[0] : header;
   if (apiKey) return apiKey;

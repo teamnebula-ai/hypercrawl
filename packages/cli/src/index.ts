@@ -3,7 +3,7 @@ import { createNebosCredentialHandler, assertBrokerAuthConfiguration } from "./n
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { isLinkedInDomain, LINKEDIN_PROFILE_REQUIRED, fetchRenderedDocument, fetchRenderedHtml, extractPageData, type FetchOptions } from "@hypercrawl/core";
 import { loadConfig, resolveCapabilities, formatCapabilities } from "@hypercrawl/shared";
-import { egressRefusal, buildServerDeps, createServer, createHttpRequestServerFactory, createRestFacade, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
+import { egressRefusal, buildServerDeps, createServer, createHttpRequestServerFactory, createRestFacade, trackExtensionRequest, buildRestFacadeDeps, buildHealthReporter, currentTenant, probeAccount } from "@hypercrawl/mcp-server";
 import { verifyImportedLogin } from "./verify-import.js";
 import { AccountStore, ApiKeyStore, OAuthTokenStore, OrgAccountStore, getSessions, markProfileSeeded, markSessionFailed } from "@hypercrawl/registry";
 import { createOAuthHandler, loadOAuthConfig, oauthResource, resourceMetadataUrl } from "./oauth.js";
@@ -24,7 +24,7 @@ import { resolveAuthedSession } from "./session-resolve.js";
 import { fetchWithLoginFallback, type LoginCandidate } from "./session-fallback.js";
 import type { IncomingMessage } from "node:http";
 import { requestTenantEnv } from "./request-tenant-env.js";
-import { withAuth, firebaseVerifier, authorizeLegacyRest, authorizeRestScope } from "./auth-gate.js";
+import { withAuth, firebaseVerifier, authorizeLegacyRest, authorizeRestScope, restKey } from "./auth-gate.js";
 import { hostAllowed, isHealthProbe, isJsonContentType, loadHostGuardConfig, originAllowed } from "./http-guard.js";
 import { serveConnectPage } from "./connect-page.js";
 import { CliError, formatCliFailure } from "./errors.js";
@@ -727,6 +727,12 @@ async function main(): Promise<void> {
           requests.add(req);
           void lifetime.run(async () => {
           if (req.destroyed) return;
+          // First, so a request refused by the checks below still counts.
+          trackExtensionRequest(req, res, async () => {
+            if (authDisabled) return serveTenant();
+            const key = restKey(req);
+            return key && apiKeyStore ? (await apiKeyStore.resolveTenant(key))?.tenantId : undefined;
+          });
           if (!isHealthProbe(req) && !hostAllowed(req, hostGuard)) {
             sendJson(res, 421, { error: "host not allowed (set HYPERCRAWL_PUBLIC_URL or HYPERCRAWL_ALLOWED_HOSTS)" });
             return;

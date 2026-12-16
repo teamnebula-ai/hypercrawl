@@ -1537,6 +1537,22 @@ again, and the server then drops the older copy.
 Logins stay inside the tenant whose API key saved them. To share accounts across the
 team, save them with keys for the same tenant.
 
+### How often saves and scrapes fail
+
+`hypercrawl_metrics` has an `extension` section for your tenant with two views:
+
+- `requests`: every save or scrape from the extension that reached this server. A request
+  refused before sign-in ("origin not allowed", a bad key) counts, and so does one whose
+  popup closed before the answer (`closed`).
+- `attempts`: what the extension itself reports through `POST /v1/extension/events`,
+  including tries that never reached the server.
+
+Each shows the total, error rate, failure reasons and p50/p95 time, overall, per flow and per
+extension version. `attempts.failingSites` counts failed saves by site. The numbers hold no
+cookies, keys, page addresses or rows. They cover the last `HYPERCRAWL_EVENT_RING` entries and
+start over when the server restarts; every request is also logged as a
+`[hypercrawl:extension]` line. A failed request whose key is not valid appears only in the log.
+
 ## Page scrapes: POST /v1/datasets (kept 72 hours)
 
 `POST /v1/datasets` saves rows that the Collector's **Scrape this page** button read from

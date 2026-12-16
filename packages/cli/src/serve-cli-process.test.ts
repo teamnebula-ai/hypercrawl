@@ -59,6 +59,10 @@ describe("actual CLI serving lifetime", () => {
       expect(await post(path, "https://evil.example", key), path).toContain("403 {\"error\":\"origin not allowed\"}");
     }
     expect(await post("/mcp", collector, key)).toContain("origin not allowed");
+    // A save refused before sign-in still shows up in the log; a web page's request does not.
+    await f.until('[hypercrawl:extension] {"name":"scrape_page"');
+    expect(f.stderr()).toMatch(/\[hypercrawl:extension\] \{"name":"save_login".*"reason":"forbidden".*"status":403\}/);
+    expect(f.stderr().split("[hypercrawl:extension]")).toHaveLength(5);
     f.child.kill("SIGTERM"); await f.exited;
   }, 12000);
   it.each(["/crawl", "/apply", "/mcp", "/v1/health", "/internal/mcp-credentials/list"])("releases a stalled %s body during HTTP shutdown", async (path) => {
