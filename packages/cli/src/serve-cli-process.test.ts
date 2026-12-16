@@ -40,6 +40,27 @@ describe("actual CLI serving lifetime", () => {
     const rebound = createServer(); await new Promise<void>((resolve, reject) => { rebound.once("error", reject); rebound.listen(wsPort, "127.0.0.1", resolve); });
     await new Promise<void>((resolve) => rebound.close(() => resolve()));
   }, 12000);
+  it("lets the Collector extension reach the save routes with a key, and still refuses web pages", async () => {
+    const port = await freePort();
+    const f = launch(["--transport", "http", "--http-host", "127.0.0.1", "--http-port", String(port)], { HYPERCRAWL_WS_PORT: String(await freePort()), HYPERCRAWL_AUTH_DISABLED: "0", HYPERCRAWL_MCP_TOKEN: "fixture" });
+    await f.until("HTTP MCP listening");
+    // fetch() drops an Origin header, so this uses node:http, as Chrome's request would look on the wire.
+    const post = (path: string, origin: string, authorization?: string) => new Promise<string>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, path, method: "POST", headers: { origin, "content-type": "application/json", ...(authorization ? { authorization } : {}) } }, (res) => {
+        let body = ""; res.on("data", (c) => { body += String(c); }); res.on("end", () => resolve(`${res.statusCode} ${body}`));
+      });
+      req.on("error", reject); req.end("{}");
+    });
+    const collector = "chrome-extension://pfkfbmkdpjfaeeleebiggmainkhijdlb";
+    const key = `Bearer hc_${"0".repeat(48)}`;
+    for (const path of ["/v1/sessions", "/v1/datasets"]) {
+      expect(await post(path, collector, key), path).not.toContain("origin not allowed");
+      expect(await post(path, collector), path).toContain("403 {\"error\":\"origin not allowed\"}");
+      expect(await post(path, "https://evil.example", key), path).toContain("403 {\"error\":\"origin not allowed\"}");
+    }
+    expect(await post("/mcp", collector, key)).toContain("origin not allowed");
+    f.child.kill("SIGTERM"); await f.exited;
+  }, 12000);
   it.each(["/crawl", "/apply", "/mcp", "/v1/health", "/internal/mcp-credentials/list"])("releases a stalled %s body during HTTP shutdown", async (path) => {
     const port = await freePort();
     const f = launch(["--transport", "http", "--http-host", "127.0.0.1", "--http-port", String(port)], { HYPERCRAWL_WS_PORT: String(await freePort()), HYPERCRAWL_AUTH_DISABLED: "0", HYPERCRAWL_MCP_TOKEN: "fixture", HYPERCRAWL_PROVISIONING_TOKEN: "fixture" });

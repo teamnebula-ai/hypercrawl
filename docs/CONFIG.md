@@ -240,7 +240,7 @@ Run `hypercrawl doctor` to validate the current environment.
 | `HYPERCRAWL_WS_HOST` | `127.0.0.1` |  | Interface the extension bridge WebSocket binds to. |
 | `HYPERCRAWL_WS_PORT` | `9867` |  | Extension bridge WebSocket port. |
 | `HYPERCRAWL_BRIDGE_TOKEN` |  | yes | Pairing token every bridge client must present. |
-| `HYPERCRAWL_EXTENSION_IDS` |  |  | Allowed browser extension ids (comma-separated). Empty allows any extension origin. |
+| `HYPERCRAWL_EXTENSION_IDS` |  |  | Allowed browser extension ids (comma-separated), for the local bridge and for /v1/*. Empty allows any extension; /v1/* also needs an API key. |
 | `HYPERCRAWL_BRIDGE_ALLOW_NO_ORIGIN` | `0` |  | Accept bridge clients without an Origin header (CLI tools). |
 
 ## Egress and host policy

@@ -50,6 +50,33 @@ describe("Origin allowlist (cross-site requests)", () => {
   });
 });
 
+describe("Collector extension origin", () => {
+  const origin = "chrome-extension://pfkfbmkdpjfaeeleebiggmainkhijdlb";
+  const save = (headers: Record<string, string> = {}, url = "/v1/sessions") => ({ url, headers: { host: "crawl.example.com", origin, authorization: "Bearer hc_fixture", ...headers } }) as never;
+  const cfg = loadHostGuardConfig({ HYPERCRAWL_PUBLIC_URL: "https://crawl.example.com" });
+
+  it("reaches the /v1/ API with a key, also with the Host check off", () => {
+    expect(originAllowed(save(), cfg)).toBe(true);
+    expect(originAllowed(save({}, "/v1/datasets"), loadHostGuardConfig({ HYPERCRAWL_ALLOWED_HOSTS: "*" }))).toBe(true);
+  });
+
+  it("is refused without a key, outside /v1/, or when the origin is not an extension's", () => {
+    expect(originAllowed(save({ authorization: "" }), cfg)).toBe(false);
+    for (const url of ["/mcp", "/crawl", "/live/x", "/v1", "/"]) expect(originAllowed(save({}, url), cfg), url).toBe(false);
+    for (const bad of ["chrome-extension://abc", `${origin}.evil.example`, `${origin}/x`, "https://pfkfbmkdpjfaeeleebiggmainkhijdlb", "moz-extension://pfkfbmkdpjfaeeleebiggmainkhijdlb"]) {
+      expect(originAllowed(save({ origin: bad }), cfg), bad).toBe(false);
+    }
+  });
+
+  it("must be listed when ids are configured, and always when keys are not checked", () => {
+    const listed = { HYPERCRAWL_EXTENSION_IDS: "abcdefghijklmnopabcdefghijklmnop, pfkfbmkdpjfaeeleebiggmainkhijdlb" };
+    expect(originAllowed(save(), loadHostGuardConfig(listed))).toBe(true);
+    expect(originAllowed(save(), loadHostGuardConfig({ HYPERCRAWL_EXTENSION_IDS: "abcdefghijklmnopabcdefghijklmnop" }))).toBe(false);
+    expect(originAllowed(save(), loadHostGuardConfig({ HYPERCRAWL_AUTH_DISABLED: "1" }))).toBe(false);
+    expect(originAllowed(save(), loadHostGuardConfig({ ...listed, HYPERCRAWL_AUTH_DISABLED: "1" }))).toBe(true);
+  });
+});
+
 describe("Content-Type and health probes", () => {
   it("recognizes JSON content types", () => {
     expect(isJsonContentType("application/json")).toBe(true);

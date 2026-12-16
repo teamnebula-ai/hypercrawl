@@ -19,6 +19,10 @@ export interface HostGuardConfig {
   hosts: Set<string>;
   /** HYPERCRAWL_ALLOWED_HOSTS=* : explicit opt-out of the Host check. */
   any: boolean;
+  /** HYPERCRAWL_EXTENSION_IDS. Empty: any extension that presents a key. */
+  extensionIds: Set<string>;
+  /** HYPERCRAWL_AUTH_DISABLED=1: no key is checked, so only a listed extension gets in. */
+  authDisabled: boolean;
 }
 
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "::1"];
@@ -65,7 +69,8 @@ export function loadHostGuardConfig(env: NodeJS.ProcessEnv, bindHost?: string): 
       hosts.add(bareHost(entry));
     }
   }
-  return { hosts, any };
+  const extensionIds = new Set((env.HYPERCRAWL_EXTENSION_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean));
+  return { hosts, any, extensionIds, authDisabled: env.HYPERCRAWL_AUTH_DISABLED === "1" };
 }
 
 /** True when the request's Host header names an allowed host. */
@@ -76,12 +81,24 @@ export function hostAllowed(req: Pick<IncomingMessage, "headers">, cfg: HostGuar
 }
 
 /**
- * True when the request carries no Origin (non-browser client) or an Origin whose
- * host is allowed. `Origin: null` (sandboxed frames, file://) is refused.
+ * The Collector extension saving a login or a page's rows. Chrome sets this origin itself, so a
+ * web page cannot claim it. Only the key-authenticated /v1/ API is open to it. The id is not
+ * fixed, because an unpacked extension's id depends on the folder it was loaded from.
  */
-export function originAllowed(req: Pick<IncomingMessage, "headers">, cfg: HostGuardConfig): boolean {
+function collectorAllowed(req: Pick<IncomingMessage, "headers" | "url">, cfg: HostGuardConfig): boolean {
+  const id = /^chrome-extension:\/\/([a-p]{32})$/.exec(req.headers.origin ?? "")?.[1];
+  if (!id || !(req.url ?? "").startsWith("/v1/")) return false;
+  if (cfg.extensionIds.size > 0) return cfg.extensionIds.has(id);
+  return !cfg.authDisabled && /^Bearer \S+$/i.test(req.headers.authorization ?? "");
+}
+
+/**
+ * True when the request carries no Origin (non-browser client), an Origin whose host is
+ * allowed, or the Collector extension's. `Origin: null` (sandboxed frames, file://) is refused.
+ */
+export function originAllowed(req: Pick<IncomingMessage, "headers" | "url">, cfg: HostGuardConfig): boolean {
   const origin = req.headers.origin;
-  if (origin === undefined) return true;
+  if (origin === undefined || collectorAllowed(req, cfg)) return true;
   if (cfg.any) {
     // With the Host check off, still require same-origin browser requests.
     const host = hostHeaderName(req.headers.host);

@@ -414,7 +414,7 @@ export const ENV_VARS = {
   HYPERCRAWL_WS_HOST: v({ group: "bridge", schema: strDefault("127.0.0.1"), default: "127.0.0.1", description: "Interface the extension bridge WebSocket binds to." }),
   HYPERCRAWL_WS_PORT: v({ group: "bridge", schema: port(9867), default: "9867", description: "Extension bridge WebSocket port." }),
   HYPERCRAWL_BRIDGE_TOKEN: v({ group: "bridge", schema: str(), secret: true, description: "Pairing token every bridge client must present." }),
-  HYPERCRAWL_EXTENSION_IDS: v({ group: "bridge", schema: list(), description: "Allowed browser extension ids (comma-separated). Empty allows any extension origin." }),
+  HYPERCRAWL_EXTENSION_IDS: v({ group: "bridge", schema: list(), description: "Allowed browser extension ids (comma-separated), for the local bridge and for /v1/*. Empty allows any extension; /v1/* also needs an API key." }),
   HYPERCRAWL_BRIDGE_ALLOW_NO_ORIGIN: v({ group: "bridge", schema: flag(false), default: "0", description: "Accept bridge clients without an Origin header (CLI tools)." }),
 
   // ---- egress
