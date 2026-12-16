@@ -1,8 +1,9 @@
 // "Save LinkedIn login": the only code in the Collector that reads LinkedIn
 // cookies. It sends them, with Chrome's user agent, to the hosted server, which
-// keeps them only in the tenant's own LinkedIn browser profile. The local
-// bridge (cookies.pull), the allowlist and the generic Save still refuse
-// LinkedIn (see refuseLinkedInCookies in capture.js). Plain ES module.
+// keeps them only in the tenant's own LinkedIn browser profile. After that Save,
+// the Collector broker on this Mac can also ask for the sign-in cookies, for its
+// own LinkedIn browser profile. cookies.pull, the allowlist and the generic Save
+// still refuse LinkedIn (see refuseLinkedInCookies in capture.js). Plain ES module.
 import { checkServerUrl, isLinkedInDomain, mapCookie } from "./capture.js";
 
 /** At most one automatic re-send per this many milliseconds. */
@@ -17,6 +18,25 @@ async function collectLinkedInCookies(cookiesApi) {
     throw new Error("Sign in to LinkedIn in this Chrome profile first, then save again.");
   }
   return cookies;
+}
+
+/** What linkedin-mcp-server loads into its browser (its "bridge_core" set). Sales Navigator's li_a is not among them. */
+const MAC_LOGIN = new Set(["li_at", "li_rm", "JSESSIONID", "bcookie", "bscookie", "liap", "lidc", "li_gc", "lang", "timezone", "li_mc"]);
+
+/**
+ * The login for the Mac's own LinkedIn browser (linkedin.login over the local bridge).
+ * Only after the person pressed Save LinkedIn login. The error code is all the bridge hears.
+ */
+export async function linkedInLoginForMac({ cookiesApi, storage }) {
+  const s = await storage.get(["linkedinSaved"]);
+  if (s.linkedinSaved !== true) throw Object.assign(new Error("Press Save LinkedIn login first."), { code: "collector_not_enabled" });
+  let cookies;
+  try {
+    cookies = await collectLinkedInCookies(cookiesApi);
+  } catch {
+    throw Object.assign(new Error("Chrome is signed out of LinkedIn."), { code: "collector_auth_required" });
+  }
+  return cookies.filter(c => MAC_LOGIN.has(c.name));
 }
 
 /** Send this Chrome's LinkedIn login to the server and remember that it was saved. */

@@ -52,4 +52,9 @@ describe("Collector bridge consent", () => {
     expect(await request(domain)).toMatchObject({ ok: false });
     expect(getAll).not.toHaveBeenCalled();
   });
+  it("answers linkedin.login with a code only, until the person saved the LinkedIn login", async () => {
+    await socket.onmessage({ data: JSON.stringify({ id: "login", type: "linkedin.login" }) });
+    expect(JSON.parse(socket.send.mock.calls[0]![0])).toEqual({ id: "login", ok: false, error: "collector_not_enabled" });
+    expect(getAll).not.toHaveBeenCalled();
+  });
 });

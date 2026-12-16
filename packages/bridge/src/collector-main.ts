@@ -17,7 +17,7 @@ try {
   if (!catalog) console.error("Collector page broker is available; MCP catalog must be refreshed before using the local MCP gateway");
   const broker = await startCollectorBroker(config, {
     ...(catalog ? { mcp: read => createCollectorMcpGateway(catalog, read, signal => connectRemote(path, signal)) } : {}),
-    ...(config.linkedinMcp ? { linkedin: createLinkedInLocalEngine(config.linkedinMcp) } : {}),
+    ...(config.linkedinMcp ? { linkedin: login => createLinkedInLocalEngine(config.linkedinMcp!, { login }) } : {}),
   });
   console.error(`HyperCrawl Collector listening on 127.0.0.1:${broker.port}`);
   const stop = () => { void broker.stop().then(() => process.exit(0), () => process.exit(1)); };

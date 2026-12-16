@@ -6,8 +6,9 @@ import type { WebSocket } from "ws";
 import { wsModule } from "./lazy-deps.js";
 import { nanoid } from "nanoid";
 import { z } from "zod";
-import { normalizeLinkedInReadUrl, PageReadResultSchema, ResponseSchema, type LinkedInReadPage, type PageReadResult } from "./protocol.js";
+import { normalizeLinkedInReadUrl, PageReadResultSchema, ResponseSchema, type Cookie, type LinkedInReadPage, type PageReadResult } from "./protocol.js";
 import type { LinkedInLocalEngine } from "./linkedin-local.js";
+import { LinkedInLoginSchema } from "./linkedin-local-login.js";
 import { LINKEDIN_LOCAL_ERRORS, LinkedInLocalConfigSchema, LinkedInSearchInputSchema } from "./linkedin-local-protocol.js";
 import type { PageReader } from "./mcp-gateway.js";
 import type { IncomingMessage as Request, ServerResponse as Response } from "node:http";
@@ -72,7 +73,9 @@ export interface CollectorBroker {
 }
 
 /** One local broker survives MCP reconnects; each SSH client authenticates independently. */
-export async function startCollectorBroker(config: CollectorConfig, opts: { port?: number; timeoutMs?: number; heartbeatMs?: number; linkedin?: LinkedInLocalEngine;
+export async function startCollectorBroker(config: CollectorConfig, opts: { port?: number; timeoutMs?: number; heartbeatMs?: number;
+  /** The Mac's LinkedIn engine, given a way to ask the extension for the LinkedIn login saved there. */
+  linkedin?: (login: () => Promise<Cookie[]>) => LinkedInLocalEngine;
   mcp?: (read: PageReader) => { handle(req: Request, res: Response, body: unknown): Promise<void>; stop(): Promise<void> } } = {}): Promise<CollectorBroker> {
   CollectorConfigSchema.parse(config);
   const timeoutMs = opts.timeoutMs ?? 25_000;
@@ -92,7 +95,7 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
     for (const call of pending.values()) call.reject(new Error("collector_unavailable"));
     pending.clear();
   }
-  function callExtension(url: string): Promise<PageReadResult> {
+  function askExtension(request: { type: "page.read"; url: string } | { type: "linkedin.login" }): Promise<unknown> {
     if (closing || !current || current.readyState !== current.OPEN) return Promise.reject(new Error("collector_unavailable"));
     const ws = current;
     const id = nanoid();
@@ -102,10 +105,13 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
         resolve: value => { clearTimeout(timer); resolve(value); },
         reject: error => { clearTimeout(timer); reject(error); },
       });
-      ws.send(JSON.stringify({ id, type: "page.read", url }), error => {
+      ws.send(JSON.stringify({ id, ...request }), error => {
         if (error) { const call = pending.get(id); pending.delete(id); call?.reject(new Error("collector_unavailable")); }
       });
-    }).then(value => {
+    });
+  }
+  function callExtension(url: string): Promise<PageReadResult> {
+    return askExtension({ type: "page.read", url }).then(value => {
       const result = PageReadResultSchema.safeParse(value);
       if (!result.success) throw new Error("collector_read_failed");
       if (normalizeLinkedInReadUrl(result.data.url) !== url) throw new Error("collector_navigation_changed");
@@ -125,13 +131,14 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
     queue = result.catch(() => undefined);
     return result.finally(() => { outstanding -= 1; });
   }
+  const linkedin = opts.linkedin?.(async () => LinkedInLoginSchema.parse(await askExtension({ type: "linkedin.login" })));
   /** Chrome first; then the Mac's own LinkedIn browser, before any caller falls back to a proxied route. */
   async function readAnywhere(url: string, cancelled: () => boolean, onLocal?: () => void): Promise<LinkedInReadPage> {
     try { return await readPage(url, cancelled); }
     catch (error) {
-      if (closing || cancelled() || !opts.linkedin?.supports(url) || !CHROME_CANNOT_READ.has((error as Error).message)) throw error;
+      if (closing || cancelled() || !linkedin?.supports(url) || !CHROME_CANNOT_READ.has((error as Error).message)) throw error;
       onLocal?.();
-      return opts.linkedin.readPage(url, cancelled);
+      return linkedin.readPage(url, cancelled);
     }
   }
   const mcp = opts.mcp?.(readAnywhere);
@@ -160,7 +167,7 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
         catch { reply(res, 400, { error: "invalid_request" }); return; }
         await mcp.handle(req, res, body); return;
       }
-      const searching = req.url === "/linkedin-search" && opts.linkedin !== undefined;
+      const searching = req.url === "/linkedin-search" && linkedin !== undefined;
       if (req.method !== "POST" || (req.url !== "/page" && !searching)) { reply(res, 404, { error: "not_found" }); return; }
       if (req.headers["content-type"] !== "application/json" || Number(req.headers["content-length"] ?? 0) > REQUEST_BYTES) {
         reply(res, 400, { error: "invalid_request" }); return;
@@ -176,7 +183,7 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
         try { input = LinkedInSearchInputSchema.parse(await readBody(req)); }
         catch { reply(res, 400, { error: "invalid_request" }); return; }
         const timer = limit(LINKEDIN_LOCAL_TIMEOUT_MS);
-        try { reply(res, 200, await opts.linkedin!.search(input.kind, input.keywords, gone)); }
+        try { reply(res, 200, await linkedin!.search(input.kind, input.keywords, gone)); }
         catch (error) { replyError(error); } finally { clearTimeout(timer); }
         return;
       }
@@ -243,7 +250,7 @@ export async function startCollectorBroker(config: CollectorConfig, opts: { port
       current = undefined;
       rejectPending();
       const httpStopped = new Promise<void>(resolve => server.close(() => resolve()));
-      stopped = (async () => { try { await Promise.all([mcp?.stop(), opts.linkedin?.stop()]); } finally { await httpStopped; } })();
+      stopped = (async () => { try { await Promise.all([mcp?.stop(), linkedin?.stop()]); } finally { await httpStopped; } })();
       for (const ws of wss.clients) ws.terminate();
       wss.close();
       for (const socket of sockets) socket.destroy();

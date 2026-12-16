@@ -1,8 +1,8 @@
-// Symmetric protocol with @hypercrawl/bridge. LinkedIn reads stay in Chrome.
+// Symmetric protocol with @hypercrawl/bridge. LinkedIn page reads stay in Chrome.
 import { mapCookie, refuseLinkedInCookies } from "./src/capture.js";
 import { createLinkedInReader } from "./src/linkedin-reader.js";
 import { createScrapeHandler } from "./src/scrape-page.js";
-import { createLinkedInRefresher, saveLinkedInLogin } from "./src/linkedin-save.js";
+import { createLinkedInRefresher, linkedInLoginForMac, saveLinkedInLogin } from "./src/linkedin-save.js";
 import { applyHostedDefaults } from "./src/hosted-defaults.js";
 
 const BRIDGE_URL = "ws://127.0.0.1:9867";
@@ -30,6 +30,7 @@ async function handleRequest(req, socket) {
   if (req.type === "page.read") {
     return linkedInReader.read(req.url, { isConnected: () => ws === socket && socket.readyState === WebSocket.OPEN });
   }
+  if (req.type === "linkedin.login") return linkedInLoginForMac({ cookiesApi: chrome.cookies, storage: chrome.storage.local });
   if (req.type === "cookies.pull") {
     refuseLinkedInCookies(req.domain);
     const stored = await chrome.storage.local.get("allow");
@@ -103,7 +104,7 @@ function openSocket(url) {
       const result = await handleRequest(req, socket);
       if (ws === socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: req.id, ok: true, result }));
     } catch (err) {
-      const msg = req.type === "page.read"
+      const msg = req.type === "page.read" || req.type === "linkedin.login"
         ? (err?.code && /^collector_[a-z_]+$/.test(err.code) ? err.code : "collector_unavailable")
         : (err && err.message ? err.message : String(err));
       if (ws === socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: req.id, ok: false, error: msg }));

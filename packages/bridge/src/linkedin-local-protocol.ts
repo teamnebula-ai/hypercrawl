@@ -1,6 +1,13 @@
 /** Settings, errors and search shapes of the local LinkedIn engine, kept apart from it so the hosted server never loads the stdio client. */
 import { z } from "zod";
 
+/** Pinned: a newer release can open the shared profile with a newer browser and lock older ones out. */
+export const LINKEDIN_MCP_PACKAGE = "mcp-server-linkedin@4.23.3";
+
+/** What to tell the person when no route has a LinkedIn login. */
+export const LINKEDIN_LOGIN_SETUP = "LinkedIn needs your login. In Chrome, open linkedin.com and sign in, then open the HyperCrawl Collector extension there and press " +
+  "Save LinkedIn login. Then run this again; HyperCrawl picks the login up by itself.";
+
 export const LinkedInLocalConfigSchema = z.object({
   /** Absolute path to uvx; launchd starts the broker without a login shell's PATH. */
   command: z.string().regex(/^\/[^\0]{1,1023}$/),

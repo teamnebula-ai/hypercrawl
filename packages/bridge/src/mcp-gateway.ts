@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { LinkedInReadPageSchema, normalizeLinkedInReadUrl, type LinkedInReadPage } from "./protocol.js";
 import { linkedInPageFields } from "./linkedin-people.js";
+import { LINKEDIN_LOGIN_SETUP } from "./linkedin-local-protocol.js";
 import type { RemoteClient, ToolCatalog } from "./collector-mcp-remote.js";
 export type PageReader = (url: string, cancelled: () => boolean) => Promise<LinkedInReadPage>;
 interface Peer {
@@ -89,8 +90,10 @@ export function createCollectorMcpGateway(catalog: ToolCatalog, readPage: PageRe
           const safe = { url: page.url, title: page.title, text: page.text, authenticated: page.authenticated, source: page.source,
             ...linkedInPageFields({ ...page, url: target }) };
           return { content: [{ type: "text", text: JSON.stringify(safe) }], structuredContent: safe };
-        } catch { return { isError: true, content: [{ type: "text", text: "LinkedIn read failed. Keep Chrome signed in and Collector connected with LinkedIn page reads enabled; cookies are never replayed." }] }; }
-        finally { peer.active -= 1; peer.lastActivity = now(); }
+        } catch (error) {
+          if ((error as Error).message === "linkedin_local_sign_in_required") return { isError: true, content: [{ type: "text", text: LINKEDIN_LOGIN_SETUP }] };
+          return { isError: true, content: [{ type: "text", text: "LinkedIn read failed. Keep Chrome signed in and Collector connected with LinkedIn page reads enabled; cookies are never replayed." }] };
+        } finally { peer.active -= 1; peer.lastActivity = now(); }
       }
       peer.active += 1;
       // Status has no session state. All other tools conservatively retain their own engine.
