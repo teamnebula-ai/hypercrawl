@@ -20,6 +20,7 @@
  * mirroring model.ts's buildX/parseX style.
  */
 
+import { jsonObjectSpans } from "./json-object-spans.js";
 import type {
   AgentModel,
   AssistantTurn,
@@ -375,36 +376,6 @@ function toAction(parsed: unknown): { kind: "tool"; name: ToolType; input: unkno
     return { kind: "tool", name: "finish", input: { data: obj.answer ?? null } };
   }
   return null;
-}
-
-/**
- * Every top-level balanced `{...}` span in `text`, in order. Braces inside JSON
- * strings (with escapes) do not count, so a value like "a {b}" stays intact.
- */
-function jsonObjectSpans(text: string): string[] {
-  const spans: string[] = [];
-  let depth = 0;
-  let start = -1;
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"' && depth > 0) inString = true;
-    else if (ch === "{") {
-      if (depth === 0) start = i;
-      depth += 1;
-    } else if (ch === "}" && depth > 0) {
-      depth -= 1;
-      if (depth === 0) spans.push(text.slice(start, i + 1));
-    }
-  }
-  return spans;
 }
 
 /**

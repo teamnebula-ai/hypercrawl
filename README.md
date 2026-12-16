@@ -1195,6 +1195,11 @@ adapter used to drop the mark data, so on any page with a clickable element the
 draw threw and `acquire` moved on to the vision rung without asking the SoM
 model. `toSomPage` now passes it through.
 
+Grok often writes a sentence before its JSON. The SoM and vision parsers used to
+discard that reply, so the right mark was never clicked. Both now read the JSON
+object inside the sentence when there is exactly one usable object. Two usable
+objects still count as an unusable reply.
+
 Two caveats carry over from the CLI transport, plus one of its own:
 
 - **`maxUsd` never trips** — the shim is flat-rate and reports no token usage.
