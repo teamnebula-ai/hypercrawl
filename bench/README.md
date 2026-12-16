@@ -25,6 +25,25 @@ when you want them in a PR.
 CI runs `npm run ci:bench` (`scripts/ci/bench.sh`), which is
 `npm run bench -- --label ci --gate`.
 
+## Chrome extension
+
+```sh
+npm run bench:extension                          # 20 runs of each flow; exits 1 if any failed
+npm run bench:extension -- --runs 50 --json
+npm run bench:extension -- --extension <folder>  # another unpacked copy, such as an older release
+```
+
+This one needs Chromium (`npx playwright install chromium`). It presses the buttons in the
+extension's real popup and sends the saves to the server's own origin check, save API and
+metrics. Sites are fixture pages and logins are made up. It prints each flow's error rate
+and p50/p95 time, including a popup closed mid-save and a server restart, then the message
+a person sees when a save is refused. CI runs two rounds in `bench/extension/flows.test.ts`
+and fails when any flow fails or the metrics miscount.
+
+Two things are left out: Chrome's permission prompt, and the server's check that the real
+site accepts the login. That check opens the site and may wait up to 30 seconds per page,
+so read production times from `hypercrawl_metrics` under `extension`.
+
 ## Layout
 
 ```

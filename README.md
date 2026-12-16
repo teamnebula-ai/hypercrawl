@@ -1555,6 +1555,9 @@ cookies, keys, page addresses or rows. They cover the last `HYPERCRAWL_EVENT_RIN
 start over when the server restarts; every request is also logged as a
 `[hypercrawl:extension]` line. A failed request whose key is not valid appears only in the log.
 
+`npm run bench:extension` measures the same flows on your machine with the real extension in
+Chromium, and CI fails when one breaks (see `bench/README.md`).
+
 ## Page scrapes: POST /v1/datasets (kept 72 hours)
 
 `POST /v1/datasets` saves rows that the Collector's **Scrape this page** button read from
