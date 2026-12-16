@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi } from "vitest";
-import { createLinkedInRefresher, saveLinkedInLogin, REFRESH_MS } from "./linkedin-save.js";
+import { createLinkedInRefresher, linkedInLoginForMac, saveLinkedInLogin, REFRESH_MS } from "./linkedin-save.js";
 import { collectSiteCookies, pushSession } from "./capture.js";
 
 const UA = "Mozilla/5.0 (Macintosh) Chrome/141.0.0.0 Safari/537.36";
@@ -116,5 +116,23 @@ describe("LinkedIn refresh on cookie change", () => {
     const s = setup({ linkedinSaved: false, linkedinRefreshAt: 0 });
     await s.r.flush();
     expect(s.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("linkedInLoginForMac", () => {
+  it("gives nothing, and reads no cookie, before Save LinkedIn login was pressed", async () => {
+    const getAll = vi.fn(async () => [li("li_at")]);
+    for (const stored of [{}, { linkedinSaved: "yes" }, { linkedinConnected: true, allow: ["linkedin.com"] }]) {
+      await expect(linkedInLoginForMac({ cookiesApi: { getAll }, storage: fakeStorage(stored) })).rejects.toMatchObject({ code: "collector_not_enabled" });
+    }
+    expect(getAll).not.toHaveBeenCalled();
+  });
+
+  it("gives only the sign-in cookies after the save, and says when Chrome is signed out", async () => {
+    const storage = fakeStorage({ linkedinSaved: true });
+    const getAll = vi.fn(async () => [li("li_at"), li("li_a", "nav"), li("JSESSIONID", "\"ajax:1\"", ".www.linkedin.com"), li("UserMatchHistory"), li("li_at", "x", ".evil-linkedin.com")]);
+    const cookies = await linkedInLoginForMac({ cookiesApi: { getAll }, storage });
+    expect(cookies.map(c => [c.name, c.domain])).toEqual([["li_at", ".linkedin.com"], ["JSESSIONID", ".www.linkedin.com"]]);
+    await expect(linkedInLoginForMac({ cookiesApi: { getAll: async () => [li("bcookie")] }, storage })).rejects.toMatchObject({ code: "collector_auth_required" });
   });
 });

@@ -24,8 +24,8 @@ export function siteView(domain, { linkedinConnected = false, hasServer = false,
     return { mode: "none", button: "Open a website to save its login", enabled: false, hint: "", poolOption: false };
   }
   if (isLinkedInDomain(domain)) {
-    // Save goes to the hosted server's LinkedIn profile; Connect LinkedIn is the
-    // separate page-read consent for local HyperCrawl.
+    // Save goes to the hosted server's LinkedIn profile and lets HyperCrawl on this
+    // Mac use the same login; Connect LinkedIn is the separate page-read consent.
     const last = savedAt && typeof savedAt["linkedin.com"] === "number" ? ` Last saved ${ago(now - savedAt["linkedin.com"])}.` : "";
     return {
       mode: "linkedin",
@@ -34,8 +34,8 @@ export function siteView(domain, { linkedinConnected = false, hasServer = false,
       poolOption: false,
       secondary: linkedinConnected ? "Disconnect LinkedIn" : "Connect LinkedIn",
       hint: hasServer
-        ? `Chrome and the server share this LinkedIn session.${last}`
-        : "Add a hosted server under Settings to save your LinkedIn login. Chrome and the server share this LinkedIn session.",
+        ? `Chrome, the server and HyperCrawl on this Mac share this LinkedIn session.${last}`
+        : "Add a hosted server under Settings to save your LinkedIn login. Chrome, the server and HyperCrawl on this Mac share this LinkedIn session.",
     };
   }
   if (!hasServer) {

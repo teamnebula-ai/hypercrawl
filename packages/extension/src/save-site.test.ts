@@ -45,7 +45,7 @@ describe("siteView", () => {
   it("keeps Save as the main button on LinkedIn, with Connect LinkedIn second and a shared-session note", () => {
     expect(siteView("linkedin.com", { hasServer: true })).toMatchObject({
       mode: "linkedin", button: "Save LinkedIn login", enabled: true, secondary: "Connect LinkedIn",
-      hint: expect.stringMatching(/Chrome and the server share this LinkedIn session/),
+      hint: expect.stringMatching(/Chrome, the server and HyperCrawl on this Mac share this LinkedIn session/),
     });
     expect(siteView("linkedin.com", { linkedinConnected: true, hasServer: true })).toMatchObject({ secondary: "Disconnect LinkedIn" });
     // No hosted server: Save cannot work, so it is off and says why.

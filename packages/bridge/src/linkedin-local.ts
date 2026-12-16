@@ -5,16 +5,16 @@
  *
  * Only four of its read-only tools can be reached from here. Messages, invitations and every
  * other tool have no route. Reads use a real person's LinkedIn account, so they run one at a
- * time, stop at a daily limit, and back off after a sign-in or rate-limit answer.
+ * time, stop at a daily limit, and back off after a sign-in or rate-limit answer. When the
+ * profile has no working login, the one saved in the Collector extension is loaded into it.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import { LINKEDIN_LOCAL_ERRORS, type LinkedInLocalConfig, type LinkedInSearchKind, type LinkedInSearchResult } from "./linkedin-local-protocol.js";
-import { normalizeLinkedInReadUrl, type LinkedInReadPage } from "./protocol.js";
-
-/** Pinned: a newer release can open the shared profile with a newer browser and lock older ones out. */
-export const LINKEDIN_MCP_PACKAGE = "mcp-server-linkedin@4.23.3";
+import { importLinkedInLogin, storedLinkedInSession } from "./linkedin-local-login.js";
+import { LINKEDIN_LOCAL_ERRORS, LINKEDIN_MCP_PACKAGE, type LinkedInLocalConfig, type LinkedInSearchKind, type LinkedInSearchResult } from "./linkedin-local-protocol.js";
+import { normalizeLinkedInReadUrl, type Cookie, type LinkedInReadPage } from "./protocol.js";
 
 const fail = (code: typeof LINKEDIN_LOCAL_ERRORS[number]) => new Error(code);
 
@@ -105,7 +105,7 @@ function toSearch(kind: LinkedInSearchKind, result: ToolResult): LinkedInSearchR
 }
 
 async function connectServer(command: string): Promise<LinkedInToolClient> {
-  // --no-auto-import: never copy a login out of Chrome; a shared session can be signed out in both places.
+  // --no-auto-import: never read Chrome's cookie files. A login comes from the extension, after the person saved it there.
   // --login-inline-wait 0: a missing login answers at once instead of holding the call open.
   // stderr is ignored because it names the profiles being read.
   const transport = new StdioClientTransport({ command, args: [LINKEDIN_MCP_PACKAGE, "--no-auto-import", "--login-inline-wait", "0"], stderr: "ignore" });
@@ -115,15 +115,20 @@ async function connectServer(command: string): Promise<LinkedInToolClient> {
 }
 
 export function createLinkedInLocalEngine(config: LinkedInLocalConfig, opts: {
-  connect?: (command: string) => Promise<LinkedInToolClient>; now?: () => number; idleMs?: number; callTimeoutMs?: number; cooldownMs?: number } = {}): LinkedInLocalEngine {
+  connect?: (command: string) => Promise<LinkedInToolClient>; now?: () => number; idleMs?: number; callTimeoutMs?: number; cooldownMs?: number;
+  /** The LinkedIn login saved in the Collector extension. Rejects when there is none. */
+  login?: () => Promise<Cookie[]>; session?: () => Promise<string | undefined>; importLogin?: typeof importLinkedInLogin } = {}): LinkedInLocalEngine {
   const now = opts.now ?? Date.now;
   const cooldownMs = opts.cooldownMs ?? 15 * 60_000;
+  const session = opts.session ?? storedLinkedInSession;
+  const lifetime = new AbortController();
   let client: LinkedInToolClient | undefined;
   let idle: NodeJS.Timeout | undefined;
   let queue: Promise<unknown> = Promise.resolve();
   let outstanding = 0;
   let stopped = false;
-  let blocked: { until: number; error: Error } | undefined;
+  let blocked: { until: number; code: string; generation?: string } | undefined;
+  let tried: { login: string; until: number } | undefined;
   let day = "", used = 0;
 
   async function disconnect(): Promise<void> {
@@ -131,14 +136,39 @@ export function createLinkedInLocalEngine(config: LinkedInLocalConfig, opts: {
     const previous = client; client = undefined;
     await previous?.close().catch(() => {});
   }
-  function backOff(code: "linkedin_local_sign_in_required" | "linkedin_local_rate_limited"): Error {
-    const error = fail(code);
-    blocked = { until: now() + cooldownMs, error };
-    return error;
+  function backOff(code: "linkedin_local_sign_in_required" | "linkedin_local_rate_limited", generation?: string): Error {
+    blocked = { until: now() + cooldownMs, code, ...(generation ? { generation } : {}) };
+    return fail(code);
+  }
+  /** Loads the extension's login into the profile. The same login waits out the cooldown before it is offered again, or a day once LinkedIn refused it. */
+  async function useSavedLogin(generation: string | undefined): Promise<boolean> {
+    const cookies = await opts.login?.().catch(() => undefined);
+    const value = cookies?.find(c => c.name === "li_at")?.value;
+    if (!cookies || !value || stopped) return false;
+    const login = createHash("sha256").update(value).digest("hex");
+    if (tried?.login === login && now() < tried.until) return false;
+    await disconnect(); // the server process holds the profile
+    const outcome = await (opts.importLogin ?? importLinkedInLogin)(config.command, cookies, generation, lifetime.signal);
+    if (outcome === "busy") throw fail("linkedin_local_busy");
+    tried = { login, until: now() + (outcome === "rejected" ? 24 * 3_600_000 : cooldownMs) };
+    return outcome === "accepted";
   }
   async function run(call: ToolCall): Promise<ToolResult> {
-    if (blocked && now() < blocked.until) throw blocked.error;
+    const waiting = blocked && now() < blocked.until ? blocked : undefined;
+    if (waiting && waiting.code !== "linkedin_local_sign_in_required") throw fail("linkedin_local_rate_limited");
+    const generation = await session();
+    // Without a stored session the server would open a sign-in window, so it is not started.
+    if ((!generation || generation === waiting?.generation) && !(await useSavedLogin(generation))) throw fail("linkedin_local_sign_in_required");
     blocked = undefined;
+    const current = await session();
+    try { return await attempt(call, current); }
+    catch (error) {
+      if ((error as Error).message !== "linkedin_local_sign_in_required" || !(await useSavedLogin(current))) throw error;
+      blocked = undefined;
+      return attempt(call, await session());
+    }
+  }
+  async function attempt(call: ToolCall, generation: string | undefined): Promise<ToolResult> {
     const today = new Date(now()).toDateString();
     if (today !== day) { day = today; used = 0; }
     if (used >= config.dailyLimit) throw fail("linkedin_local_daily_limit");
@@ -166,7 +196,7 @@ export function createLinkedInLocalEngine(config: LinkedInLocalConfig, opts: {
       // Other chats run the same server on the same profile, so this is ordinary contention.
       if (/currently using the browser|may still be running/i.test(said)) throw fail("linkedin_local_busy");
       if (/rate limit/i.test(said)) throw backOff("linkedin_local_rate_limited");
-      if (signIn) throw backOff("linkedin_local_sign_in_required");
+      if (signIn) throw backOff("linkedin_local_sign_in_required", generation);
       throw fail(/^profile not found/i.test(said) ? "linkedin_not_found" : "linkedin_local_failed");
     }
     arm(opts.idleMs ?? 120_000);
@@ -197,6 +227,6 @@ export function createLinkedInLocalEngine(config: LinkedInLocalConfig, opts: {
     },
     search: async (kind, keywords, cancelled) =>
       toSearch(kind, await enqueue({ name: kind === "people" ? "search_people" : "search_companies", arguments: { keywords } }, cancelled)),
-    stop: async () => { stopped = true; await disconnect(); },
+    stop: async () => { stopped = true; lifetime.abort(); await disconnect(); },
   };
 }

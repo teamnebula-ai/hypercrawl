@@ -18,11 +18,12 @@ const failed = (text: string) => ({ isError: true, content: [{ type: "text", tex
 const stops: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const stop of stops.splice(0)) await stop(); vi.useRealTimers(); });
 
-function fixture(answer: (name: string, args: Record<string, unknown>) => unknown = () => ok(profile), opts: { dailyLimit?: number; now?: () => number; idleMs?: number; callTimeoutMs?: number } = {}) {
+type Options = NonNullable<Parameters<typeof createLinkedInLocalEngine>[1]>;
+function fixture(answer: (name: string, args: Record<string, unknown>) => unknown = () => ok(profile), opts: { dailyLimit?: number } & Options = {}) {
   const client = { callTool: vi.fn(async (p: { name: string; arguments: Record<string, unknown> }) => answer(p.name, p.arguments)), close: vi.fn(async () => {}) } as unknown as LinkedInToolClient & { callTool: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> };
   const connect = vi.fn(async () => client);
   const { dailyLimit = 80, ...rest } = opts;
-  const engine = createLinkedInLocalEngine({ command: "/fixture/uvx", dailyLimit }, { connect, ...rest });
+  const engine = createLinkedInLocalEngine({ command: "/fixture/uvx", dailyLimit }, { connect, session: async () => "stored", ...rest });
   stops.push(() => engine.stop());
   return { client, connect, engine };
 }
@@ -148,5 +149,89 @@ describe("local LinkedIn engine", () => {
     await engine.readPage(PROFILE); await engine.stop();
     expect(client.close).toHaveBeenCalled();
     await expect(engine.readPage(PROFILE)).rejects.toThrow("linkedin_local_unavailable");
+  });
+});
+
+describe("local LinkedIn engine signing in with the extension's login", () => {
+  const expired = failed("Session expired. A login browser window has been opened. Sign in there, then retry this tool.");
+  const login = (value = "v1") => [{ name: "li_at", value, domain: ".linkedin.com", path: "/" }];
+  /** A profile whose session LinkedIn accepts only once an import has run. */
+  function signedOut(outcome: "accepted" | "rejected" | "busy" | "failed", opts: { stored?: string; saved?: () => Promise<ReturnType<typeof login>>; now?: () => number } = {}) {
+    let stored = opts.stored;
+    const importLogin = vi.fn(async (..._args: unknown[]) => { if (outcome === "accepted") stored = "imported"; return outcome; });
+    const saved = vi.fn(opts.saved ?? (async () => login()));
+    return { importLogin, saved, setStored: (v: string) => { stored = v; },
+      ...fixture(() => stored === "imported" ? ok(profile) : expired, { session: async () => stored, login: saved, importLogin: importLogin as never, ...(opts.now ? { now: opts.now } : {}) }) };
+  }
+
+  it("loads the saved login before the first read, so no sign-in window opens", async () => {
+    const { engine, importLogin, client } = signedOut("accepted");
+    await expect(engine.readPage(PROFILE)).resolves.toMatchObject({ source: "local-browser" });
+    expect(importLogin.mock.calls[0]!.slice(0, 3)).toEqual(["/fixture/uvx", login(), undefined]);
+    expect(client.callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it("replaces an expired session and retries that read once, after closing the server that holds the profile", async () => {
+    const { engine, importLogin, client } = signedOut("accepted", { stored: "old" });
+    importLogin.mockImplementationOnce(async () => { expect(client.close).toHaveBeenCalledTimes(1); return "failed"; });
+    await expect(engine.readPage(PROFILE)).rejects.toThrow("linkedin_local_sign_in_required");
+    const fresh = signedOut("accepted", { stored: "old" });
+    await expect(fresh.engine.readPage(PROFILE)).resolves.toMatchObject({ url: PROFILE });
+    expect(fresh.importLogin.mock.calls[0]![2]).toBe("old");
+    expect(fresh.client.callTool).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not ask the extension for a login while the stored session works", async () => {
+    const { engine, saved, setStored } = signedOut("accepted");
+    setStored("imported");
+    await engine.readPage(PROFILE);
+    expect(saved).not.toHaveBeenCalled();
+  });
+
+  it("says a sign-in is needed, without starting the server, when nothing is stored or saved", async () => {
+    const { engine, connect, importLogin } = signedOut("accepted", { saved: async () => { throw new Error("collector_not_enabled"); } });
+    await expect(engine.readPage(PROFILE)).rejects.toThrow(/^linkedin_local_sign_in_required$/);
+    expect(connect).not.toHaveBeenCalled();
+    expect(importLogin).not.toHaveBeenCalled();
+  });
+
+  it("picks up a login saved, or a session signed in by hand, during the cooldown", async () => {
+    let available = false;
+    const first = signedOut("accepted", { stored: "old", saved: async () => { if (!available) throw new Error("collector_not_enabled"); return login(); } });
+    await expect(first.engine.readPage(PROFILE)).rejects.toThrow("linkedin_local_sign_in_required");
+    available = true;
+    await expect(first.engine.readPage(PROFILE)).resolves.toMatchObject({ url: PROFILE });
+
+    const second = signedOut("accepted", { stored: "old", saved: async () => { throw new Error("collector_unavailable"); } });
+    await expect(second.engine.readPage(PROFILE)).rejects.toThrow("linkedin_local_sign_in_required");
+    second.setStored("imported");
+    await expect(second.engine.readPage(PROFILE)).resolves.toMatchObject({ url: PROFILE });
+  });
+
+  it("offers a refused login once a day, and a new one at once", async () => {
+    let clock = 1_000_000, value = "v1";
+    const { engine, importLogin } = signedOut("rejected", { saved: async () => login(value), now: () => clock });
+    for (let i = 0; i < 3; i++) await expect(engine.readPage(PROFILE)).rejects.toThrow("linkedin_local_sign_in_required");
+    clock += 3_600_000;
+    await expect(engine.readPage(PROFILE)).rejects.toThrow("linkedin_local_sign_in_required");
+    expect(importLogin).toHaveBeenCalledTimes(1);
+    value = "v2";
+    await expect(engine.readPage(PROFILE)).rejects.toThrow("linkedin_local_sign_in_required");
+    expect(importLogin).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not loop when LinkedIn signs the imported session out again", async () => {
+    const importLogin = vi.fn(async () => "accepted" as const);
+    const { engine, client } = fixture(() => expired, { login: async () => login(), importLogin });
+    await expect(engine.readPage(PROFILE)).rejects.toThrow("linkedin_local_sign_in_required");
+    await expect(engine.readPage(PROFILE)).rejects.toThrow("linkedin_local_sign_in_required");
+    expect([importLogin.mock.calls.length, client.callTool.mock.calls.length]).toEqual([1, 2]);
+  });
+
+  it("reports a profile another chat is using as busy, and tries again on the next read", async () => {
+    const { engine, importLogin } = signedOut("busy");
+    await expect(engine.readPage(PROFILE)).rejects.toThrow("linkedin_local_busy");
+    await expect(engine.readPage(PROFILE)).rejects.toThrow("linkedin_local_busy");
+    expect(importLogin).toHaveBeenCalledTimes(2);
   });
 });

@@ -13,6 +13,10 @@ export function saveLinkedInLogin(opts: {
   fetchFn?: (url: string, init: RequestInit) => Promise<Response>;
   now?: number;
 }): Promise<{ message: string }>;
+export function linkedInLoginForMac(opts: {
+  cookiesApi: { getAll(q: { domain: string }): Promise<unknown[]> };
+  storage: Storage;
+}): Promise<Array<{ name: string; value: string; domain: string }>>;
 export function createLinkedInRefresher(opts: {
   storage: Storage;
   send(): Promise<void>;

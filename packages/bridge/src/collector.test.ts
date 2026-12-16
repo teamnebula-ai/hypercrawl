@@ -3,7 +3,7 @@ import WebSocket from "ws";
 import { mkdtemp, writeFile, chmod, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { normalizeLinkedInReadUrl } from "./protocol.js";
+import { normalizeLinkedInReadUrl, type Cookie } from "./protocol.js";
 import { CollectorConfigSchema, readCollectorConfig, startCollectorBroker, type CollectorBroker } from "./collector.js";
 import type { LinkedInLocalEngine } from "./linkedin-local.js";
 
@@ -173,10 +173,11 @@ it.each([
 describe("Collector broker with the local LinkedIn engine", () => {
   const profile = "https://www.linkedin.com/in/example/";
   const localPage = (url: string) => ({ ...page(url), source: "local-browser" as const, authenticated: true as const });
+  let asked: () => Promise<Cookie[]>;
   async function withEngine(over: { readPage?: Mock<LinkedInLocalEngine["readPage"]> } = {}) {
     const engine = { supports: (url: string) => url === profile, readPage: vi.fn(async (url: string) => localPage(url)),
       search: vi.fn<LinkedInLocalEngine["search"]>(async () => ({ url: "https://www.linkedin.com/search/results/people/?keywords=x", results: [{ title: "Jane", url: profile }] })), stop: vi.fn(async () => {}), ...over };
-    const broker = await startCollectorBroker(config, { port: 0, timeoutMs: 500, linkedin: engine });
+    const broker = await startCollectorBroker(config, { port: 0, timeoutMs: 500, linkedin: login => { asked = login; return engine; } });
     cleanup.push(() => broker.stop());
     return { engine, broker };
   }
@@ -219,6 +220,24 @@ describe("Collector broker with the local LinkedIn engine", () => {
     expect((await search(broker, { kind: "people", keywords: "x" }, { authorization: "Bearer wrong" })).status).toBe(401);
     expect((await search(broker, { kind: "people", keywords: "x" }, { origin: "https://evil.test" })).status).toBe(401);
     expect(engine.search).toHaveBeenCalledTimes(1);
+  });
+  it("gets the saved login from the extension only, and has no route that returns it", async () => {
+    const { broker } = await withEngine();
+    await expect(asked()).rejects.toThrow("collector_unavailable");
+    const ws = await connect(broker);
+    const login = [{ name: "li_at", value: "fixture-secret", domain: ".linkedin.com", path: "/" }];
+    let reply: object = { ok: true, result: login };
+    const seen: unknown[] = [];
+    ws.on("message", raw => { const { id, ...request } = JSON.parse(String(raw)); seen.push(request); ws.send(JSON.stringify({ id, ...reply })); });
+    expect(await asked()).toEqual(login);
+    expect(seen).toEqual([{ type: "linkedin.login" }]);
+    reply = { ok: true, result: [{ ...login[0], domain: ".evil.test" }] };
+    await expect(asked()).rejects.toThrow();
+    reply = { ok: false, error: "collector_not_enabled" };
+    await expect(asked()).rejects.toThrow("collector_not_enabled");
+    for (const path of ["linkedin-login", "linkedin.login", "cookies"]) {
+      expect((await fetch(`http://127.0.0.1:${broker.port}/${path}`, { method: "POST", body: "{}", headers: { authorization: `Bearer ${config.token}`, "content-type": "application/json" } })).status).toBe(404);
+    }
   });
   it("has no search route without the engine, and stops the engine with the broker", async () => {
     expect((await search(await fixture(), { kind: "people", keywords: "x" })).status).toBe(404);
