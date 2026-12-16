@@ -75,6 +75,40 @@ Remote actions are never automatically replayed after a connection failure.
 If the existing remote idle policy closes an engine, the peer receives a notice
 and can open a new browser session; its local LinkedIn connection remains usable.
 
+## The Mac's own LinkedIn browser (no proxy)
+
+The broker can also read LinkedIn through
+[linkedin-mcp-server](https://github.com/stickerdaniel/linkedin-mcp-server) on the same
+Mac. It keeps a signed-in browser profile in `~/.linkedin-mcp` and uses the Mac's own
+connection, so these reads use no IPRoyal traffic.
+
+Turn it on by adding this to the Collector's `collector.json`, then restart the broker:
+
+```json
+"linkedinMcp": { "command": "/Users/you/.local/bin/uvx", "dailyLimit": 80 }
+```
+
+`command` is the absolute path to [`uvx`](https://docs.astral.sh/uv/). `dailyLimit` is
+optional (default 80, at most 200) and starts again when the broker restarts. Sign in once
+with `uvx mcp-server-linkedin@4.23.3 --login`.
+
+A read tries these in order:
+
+1. Chrome, through the Collector (`source: "chrome-profile"`).
+2. The Mac's LinkedIn browser, when Chrome cannot take the read and the page is a named
+   profile or a company (`source: "local-browser"`).
+3. The server profile over IPRoyal (`source: "vm-profile"`).
+
+A page LinkedIn does not have ends the read; no other route retries it. Feeds, jobs,
+schools, connections lists and member-ID profiles (`/in/AC…`) skip step 2. A
+`local-browser` profile leaves `connectionsUrl` out when it did not see the link, so a
+missing field does not mean the member hides the list.
+
+These reads use a real person's LinkedIn account. The broker runs one at a time, stops at
+the daily limit, and waits 15 minutes after a sign-in or rate-limit answer. Only people
+search, company search, profiles and companies are reachable. Messages and invitations are not.
+The package version is pinned because a newer browser can lock older ones out of the profile.
+
 ## Three ways to connect LinkedIn
 
 1. **Collector page reads** (above): reads run in your own Chrome. Nothing leaves Chrome.
@@ -145,7 +179,7 @@ from snapshots.
 LinkedIn authentication barriers, mismatched URLs, lost permissions, an unavailable
 broker, and tenant mismatches fail explicitly. The only fallback is the tenant's
 own server profile above, and only when the Collector is not configured or not
-reachable. They never fall back to an anonymous browser, a cookie-seeded browser, an account-pool probe or another
+reachable (the Mac's own LinkedIn browser, when enabled, is tried before it). They never fall back to an anonymous browser, a cookie-seeded browser, an account-pool probe or another
 network route. Legacy LinkedIn cookie capture/import/replay is refused even when
 an old saved session remains in the database. Other websites retain their normal
 supported authentication flow.
