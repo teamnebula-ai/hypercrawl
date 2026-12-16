@@ -5,11 +5,10 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import { isLinkedInPeopleSearchUrl, normalizeLinkedInReadUrl, PageReadResultSchema, type PageReadResult } from "./protocol.js";
-import { extractLinkedInConnectionsUrl, extractLinkedInPeople } from "./linkedin-people.js";
-import { linkedInJobFields } from "./linkedin-job.js";
+import { LinkedInReadPageSchema, normalizeLinkedInReadUrl, type LinkedInReadPage } from "./protocol.js";
+import { linkedInPageFields } from "./linkedin-people.js";
 import type { RemoteClient, ToolCatalog } from "./collector-mcp-remote.js";
-export type PageReader = (url: string, cancelled: () => boolean) => Promise<PageReadResult>;
+export type PageReader = (url: string, cancelled: () => boolean) => Promise<LinkedInReadPage>;
 interface Peer {
   server: Server; transport: StreamableHTTPServerTransport; id?: string;
   remote?: Promise<RemoteClient>; active: number; retain: boolean; closed: boolean;
@@ -27,9 +26,10 @@ export function createCollectorMcpGateway(catalog: ToolCatalog, readPage: PageRe
   const now = opts.now ?? Date.now;
   const tools = catalog.tools.map(tool => tool.name === "hypercrawl_linkedin_read" ? { ...tool,
     description: "Read an approved LinkedIn page through the current signed-in Chrome profile. Cookies stay in Chrome. " +
+      "When Chrome is not connected, profiles and companies can come from this Mac's own LinkedIn browser (source: local-browser). " +
       "A connections list (/search/results/people/?connectionOf=[\"<member id>\"], optional network and page 1-100) also returns people[] with profile URLs.",
     inputSchema: { type: "object" as const, properties: { url: { type: "string", format: "uri" } }, additionalProperties: false },
-    outputSchema: { type: "object" as const, properties: { url: { type: "string" }, title: { type: "string" }, text: { type: "string" }, authenticated: { const: true }, source: { const: "chrome-profile" },
+    outputSchema: { type: "object" as const, properties: { url: { type: "string" }, title: { type: "string" }, text: { type: "string" }, authenticated: { const: true }, source: { enum: ["chrome-profile", "local-browser"] },
       connectionsUrl: { type: ["string", "null"] },
       people: { type: "array", items: { type: "object", properties: { name: { type: "string" }, headline: { type: "string" }, location: { type: "string" }, degree: { type: "string" }, profileUrl: { type: "string" } }, required: ["name", "headline", "location", "degree", "profileUrl"], additionalProperties: false } } },
     required: ["url", "title", "text", "authenticated", "source"], additionalProperties: false },
@@ -84,12 +84,10 @@ export function createCollectorMcpGateway(catalog: ToolCatalog, readPage: PageRe
         } catch { return { isError: true, content: [{ type: "text", text: "Invalid LinkedIn read arguments or unsupported URL." }] }; }
         peer.active += 1;
         try {
-          const page = PageReadResultSchema.parse(await readPage(target, () => extra.signal.aborted || closing || peer.closed));
+          const page = LinkedInReadPageSchema.parse(await readPage(target, () => extra.signal.aborted || closing || peer.closed));
           if (normalizeLinkedInReadUrl(page.url) !== target) throw new Error("Collector navigation changed");
           const safe = { url: page.url, title: page.title, text: page.text, authenticated: page.authenticated, source: page.source,
-            ...(isLinkedInPeopleSearchUrl(target) ? { people: extractLinkedInPeople(page.html) } : {}),
-            ...(/\/in\/[\w-]+\/$/.test(target) ? { connectionsUrl: extractLinkedInConnectionsUrl(page.html) } : {}),
-            ...linkedInJobFields(target, page.html) };
+            ...linkedInPageFields({ ...page, url: target }) };
           return { content: [{ type: "text", text: JSON.stringify(safe) }], structuredContent: safe };
         } catch { return { isError: true, content: [{ type: "text", text: "LinkedIn read failed. Keep Chrome signed in and Collector connected with LinkedIn page reads enabled; cookies are never replayed." }] }; }
         finally { peer.active -= 1; peer.lastActivity = now(); }
