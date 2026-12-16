@@ -35,6 +35,7 @@
  * set it accordingly.
  */
 
+import { soleEmbeddedObject } from "./json-object-spans.js";
 import { COMPUTER_TOOL_NAME } from "./vision-driver.js";
 import type { ComputerUseTransport } from "./vision-loop.js";
 
@@ -159,16 +160,27 @@ export function buildSystem(display: { width: number; height: number }): string 
   );
 }
 
-export function parseReply(raw: string):
+type ProtocolReply =
   | { kind: "action"; input: Record<string, unknown> }
   | { kind: "done"; summary: string }
-  | { kind: "bad"; reason: string } {
+  | { kind: "bad"; reason: string };
+
+export function parseReply(raw: string): ProtocolReply {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stripFences(raw));
   } catch {
-    return { kind: "bad", reason: "not valid JSON" };
+    // Some models write a sentence around the JSON even when told not to.
+    const embedded = soleEmbeddedObject(raw, (value) => {
+      const reply = readReply(value);
+      return reply.kind === "bad" ? null : reply;
+    });
+    return embedded ?? { kind: "bad", reason: "not valid JSON" };
   }
+  return readReply(parsed);
+}
+
+function readReply(parsed: unknown): ProtocolReply {
   if (typeof parsed !== "object" || parsed === null) return { kind: "bad", reason: "not an object" };
   const obj = parsed as Record<string, unknown>;
   if (obj.done === true) return { kind: "done", summary: typeof obj.summary === "string" ? obj.summary : "" };

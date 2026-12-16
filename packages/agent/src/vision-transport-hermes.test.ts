@@ -128,6 +128,25 @@ describe("parseHermesSomText", () => {
     });
   });
 
+  it("reads the one JSON reply when the model writes a sentence around it", () => {
+    // Grok's reply in production, 2026-12-16: the right mark, lost to the sentence before it.
+    expect(
+      parseHermesSomText(
+        "I'll read the screenshot and return only the JSON the prompt asks for." + '{"tool":"act","mark":3}',
+      ),
+    ).toEqual({ name: "act", input: { mark: 3 } });
+    expect(parseHermesSomText('Here it is: {"tool":"finish","data":{"note":"a {b} \\"c\\""}} Done.')).toEqual({
+      name: "finish",
+      input: { data: { note: 'a {b} "c"' } },
+    });
+  });
+
+  it("does not guess when prose surrounds two usable replies or a finish without data", () => {
+    const unusable = { name: "act", input: { mark: -1 } };
+    expect(parseHermesSomText('Either {"tool":"act","mark":1} or {"tool":"act","mark":2}')).toEqual(unusable);
+    expect(parseHermesSomText('I would send {"tool":"finish"} next')).toEqual(unusable);
+  });
+
   it("degrades an unusable reply to an out-of-range mark, never a fabricated finish", () => {
     // -1 is rejected by resolveMark, so the rung falls through to pure vision —
     // the same behavior the Anthropic path has for a text-only turn.

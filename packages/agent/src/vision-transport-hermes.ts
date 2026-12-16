@@ -41,6 +41,7 @@
 
 import type { ComputerUseTransport } from "./vision-loop.js";
 import type { SomVisionTransport } from "./som-rung-real.js";
+import { soleEmbeddedObject } from "./json-object-spans.js";
 import { createProtocolComputerUseTransport, stripFences } from "./vision-transport-protocol.js";
 
 export interface HermesVisionOptions {
@@ -159,17 +160,29 @@ const SOM_SYSTEM =
  * fail a rung that has a defined, cheaper next move.
  */
 export function parseHermesSomText(raw: string): { name: string; input: Record<string, unknown> } {
+  const unusable = { name: "act", input: { mark: -1 } };
   let parsed: unknown;
   try {
     parsed = JSON.parse(stripFences(raw));
   } catch {
-    return { name: "act", input: { mark: -1 } };
+    // Grok writes a sentence before the JSON even when told not to.
+    return soleEmbeddedObject(raw, readEmbeddedSom) ?? unusable;
   }
-  if (typeof parsed !== "object" || parsed === null) return { name: "act", input: { mark: -1 } };
+  return readSom(parsed) ?? unusable;
+}
+
+function readSom(parsed: unknown): { name: string; input: Record<string, unknown> } | null {
+  if (typeof parsed !== "object" || parsed === null) return null;
   const obj = parsed as Record<string, unknown>;
   if (obj.tool === "finish") return { name: "finish", input: { data: obj.data } };
   if (obj.tool === "act") return { name: "act", input: { mark: obj.mark } };
-  return { name: "act", input: { mark: -1 } };
+  return null;
+}
+
+/** Inside prose, a finish must carry its data: the model may only be quoting the format. */
+function readEmbeddedSom(parsed: unknown): { name: string; input: Record<string, unknown> } | null {
+  const reply = readSom(parsed);
+  return reply?.name === "finish" && reply.input.data === undefined ? null : reply;
 }
 
 /** SomVisionTransport backed by the Hermes shim. */
