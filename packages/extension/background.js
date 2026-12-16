@@ -1,7 +1,8 @@
 // Symmetric protocol with @hypercrawl/bridge. LinkedIn reads stay in Chrome.
 import { mapCookie, refuseLinkedInCookies } from "./src/capture.js";
 import { createLinkedInReader } from "./src/linkedin-reader.js";
-import { createScrapeHandler } from "./src/scrape-page.js";
+import { createActionHandler } from "./src/actions.js";
+import { createFlowLog } from "./src/flow-log.js";
 import { createLinkedInRefresher, saveLinkedInLogin } from "./src/linkedin-save.js";
 import { applyHostedDefaults } from "./src/hosted-defaults.js";
 
@@ -116,16 +117,17 @@ async function clearRetiredReconnectAlarm() {
   await chrome.alarms.clear(RETIRED_RECONNECT_ALARM);
 }
 
-// "Scrape this page" runs here, so the upload finishes if the popup closes.
-const handleScrape = createScrapeHandler(chrome);
+// Saves and scrapes run here, so they finish if the popup closes.
+const flowLog = createFlowLog({ storage: chrome.storage.local, version: chrome.runtime?.getManifest?.().version ?? "0" });
+const handleAction = createActionHandler(chrome, { log: flowLog, userAgent: navigator.userAgent });
 chrome.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
   if (msg?.type === "bridge.connect") {
     connect();
     sendResponse({ ok: true });
     return false;
   }
-  if (!msg || msg.type !== "scrape.page") return false;
-  handleScrape(msg, sender).then(sendResponse);
+  if (msg?.type !== "save.login" && msg?.type !== "scrape.page") return false;
+  handleAction(msg, sender).then(sendResponse);
   return true;
 });
 
@@ -133,7 +135,7 @@ chrome.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
 // li_at or li_a changes, at most once per 10 minutes (linkedin-save.js).
 const linkedInRefresher = createLinkedInRefresher({
   storage: chrome.storage.local,
-  send: () => saveLinkedInLogin({ cookiesApi: chrome.cookies, storage: chrome.storage.local, userAgent: navigator.userAgent })
+  send: () => flowLog.track("refresh_linkedin", "linkedin.com", () => saveLinkedInLogin({ cookiesApi: chrome.cookies, storage: chrome.storage.local, userAgent: navigator.userAgent }))
     .then(() => {}, err => console.error("LinkedIn login refresh failed", err)),
   schedule: when => chrome.alarms?.create(LINKEDIN_REFRESH_ALARM, { when }),
 });

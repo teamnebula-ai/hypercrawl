@@ -72,9 +72,17 @@ API key, upload error, verify failed). Only a verified save adds the site to
 the local bridge allowlist, so a HyperCrawl process on this machine can pull it
 with `hypercrawl auth save <site>`.
 
-A save waits up to 2 minutes for the server. If the server could not be reached, as
-during a deploy, it tries once more after 2 seconds. A scrape is never repeated, because
-that could save the rows twice.
+Saves and scrapes run in the extension's background worker (`src/actions.js`), so you
+can close the popup while one runs. Open it again on the same site within 10 minutes to
+see the result. A save waits up to 2 minutes for the server. If the server could not be
+reached, as during a deploy, it tries once more after 2 seconds. A scrape is never
+repeated, because that could save the rows twice.
+
+After each save or scrape the extension tells your server how it went
+(`src/flow-log.js`): which flow, how long it took, the extension version, and a reason
+from a fixed list when it failed. Saves add the site's name. Cookies, keys, page addresses
+and rows are never included. Up to 50 reports wait in Chrome while the server cannot be
+reached. `hypercrawl_metrics` shows them under `extension.attempts`.
 
 The same post sends Chrome's user agent and the open tab's localStorage
   (top frame, the site's own https origin, at most 200 keys and 256 KB), so the

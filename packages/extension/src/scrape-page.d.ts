@@ -12,9 +12,3 @@ export function scrapePage(opts: {
   fetchFn?: FetchFn;
   formatTime?: (iso: string) => string;
 }): Promise<{ message: string; datasetId: string }>;
-
-export type ScrapeReply = { ok: true; message: string; datasetId: string } | { ok: false; error: string };
-export function createScrapeHandler(
-  api: { runtime: { id: string }; scripting?: Scripting; storage: { local: Storage } },
-  opts?: { fetchFn?: FetchFn; formatTime?: (iso: string) => string },
-): (msg: unknown, sender: { id?: string; tab?: unknown }) => Promise<ScrapeReply | undefined>;

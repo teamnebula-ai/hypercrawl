@@ -43,7 +43,9 @@ describe("Collector worker: LinkedIn login refresh", () => {
     state.linkedinSaved = true;
     state.linkedinRefreshAt = 0;
     for (const l of cookieListeners) await l(change);
-    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+    // The save, then the report of how it went.
+    await vi.waitFor(() => expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(["https://hc.example.test/v1/sessions", "https://hc.example.test/v1/extension/events"]));
+    expect(fetchFn.mock.calls[1]![1].body).toContain('"flow":"refresh_linkedin"');
     const body = JSON.parse(fetchFn.mock.calls[0]![1].body as string);
     expect(body).toMatchObject({ domain: "linkedin.com", userAgent: "Mozilla/5.0 (fixture) Chrome/141.0.0.0" });
   });

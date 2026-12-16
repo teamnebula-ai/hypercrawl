@@ -39,27 +39,3 @@ export async function scrapePage({ scripting, storage, tabId, tabUrl, fetchFn, f
     datasetId: body.datasetId,
   };
 }
-
-/**
- * The background worker's handler for the popup's scrape request. It runs in
- * the worker so the upload finishes even if the popup closes. Only this
- * extension's popup (an extension page, not a tab) may ask.
- */
-export function createScrapeHandler(api, { fetchFn, formatTime } = {}) {
-  return async (msg, sender) => {
-    if (!msg || msg.type !== "scrape.page") return undefined;
-    if (!sender || sender.id !== api.runtime.id || sender.tab) {
-      return { ok: false, error: "Scrape requests come only from the Collector popup." };
-    }
-    if (!api.scripting) return { ok: false, error: "Allow Chrome's scripting permission to scrape pages." };
-    try {
-      const out = await scrapePage({
-        scripting: api.scripting, storage: api.storage.local, tabId: msg.tabId, tabUrl: msg.tabUrl,
-        ...(fetchFn ? { fetchFn } : {}), ...(formatTime ? { formatTime } : {}),
-      });
-      return { ok: true, ...out };
-    } catch (err) {
-      return { ok: false, error: err && err.message ? err.message : String(err) };
-    }
-  };
-}
