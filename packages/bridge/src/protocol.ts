@@ -171,6 +171,10 @@ export const PageReadResultSchema = z.object({
 });
 export type PageReadResult = z.infer<typeof PageReadResultSchema>;
 
+/** What the broker returns: Chrome's snapshot, or the Mac's own LinkedIn browser (linkedin-local.ts). */
+export const LinkedInReadPageSchema = PageReadResultSchema.extend({ source: z.enum(["chrome-profile", "local-browser"]) });
+export type LinkedInReadPage = z.infer<typeof LinkedInReadPageSchema>;
+
 export const RequestSchema = z.discriminatedUnion("type", [
   z.object({ id: z.string().min(1), type: z.literal("ping") }),
   z.object({ id: z.string().min(1), type: z.literal("cookies.pull"), domain: z.string().min(1) }),

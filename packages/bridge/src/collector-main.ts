@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { readCollectorConfig, startCollectorBroker } from "./collector.js";
 import { createCollectorMcpGateway } from "./mcp-gateway.js";
+import { createLinkedInLocalEngine } from "./linkedin-local.js";
 import { connectRemote, readToolCatalog } from "./collector-mcp-remote.js";
 
 const args = process.argv.slice(2);
@@ -14,7 +15,10 @@ try {
   const config = await readCollectorConfig(path);
   const catalog = await readToolCatalog(join(dirname(path), "tool-catalog.json")).catch(() => undefined);
   if (!catalog) console.error("Collector page broker is available; MCP catalog must be refreshed before using the local MCP gateway");
-  const broker = await startCollectorBroker(config, catalog ? { mcp: read => createCollectorMcpGateway(catalog, read, signal => connectRemote(path, signal)) } : {});
+  const broker = await startCollectorBroker(config, {
+    ...(catalog ? { mcp: read => createCollectorMcpGateway(catalog, read, signal => connectRemote(path, signal)) } : {}),
+    ...(config.linkedinMcp ? { linkedin: createLinkedInLocalEngine(config.linkedinMcp) } : {}),
+  });
   console.error(`HyperCrawl Collector listening on 127.0.0.1:${broker.port}`);
   const stop = () => { void broker.stop().then(() => process.exit(0), () => process.exit(1)); };
   process.once("SIGINT", stop);

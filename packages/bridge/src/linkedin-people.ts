@@ -1,4 +1,5 @@
 import { cheerioLoad } from "./lazy-deps.js";
+import { linkedInJobFields } from "./linkedin-job.js";
 import { isLinkedInPeopleSearchUrl, normalizeLinkedInReadUrl, type LinkedInPerson } from "./protocol.js";
 
 const PROFILE_PATH = /^\/in\/[\w%-]+\/?$/;
@@ -56,6 +57,20 @@ export function extractLinkedInPeople(html: string): LinkedInPerson[] {
     people.push({ name, headline: after[0] ?? "", location: after[1] ?? "", degree, profileUrl: link });
   });
   return people;
+}
+
+/**
+ * The structured fields a LinkedIn read adds for its kind of page. A profile's connectionsUrl is
+ * null when the member hides the list. The local browser returns text rather than the page, so a
+ * list it did not see is left out instead of being reported as hidden.
+ */
+export function linkedInPageFields(page: { url: string; html: string; source: string }) {
+  const connectionsUrl = /\/in\/[\w-]+\/$/.test(page.url) ? extractLinkedInConnectionsUrl(page.html) : undefined;
+  return {
+    ...(isLinkedInPeopleSearchUrl(page.url) ? { people: extractLinkedInPeople(page.html) } : {}),
+    ...(connectionsUrl || (connectionsUrl === null && page.source !== "local-browser") ? { connectionsUrl } : {}),
+    ...linkedInJobFields(page.url, page.html),
+  };
 }
 
 /**
