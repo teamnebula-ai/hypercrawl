@@ -18,6 +18,7 @@
     "doctor": "tsx packages/cli/src/index.ts doctor",
     "serve": "tsx packages/cli/src/index.ts serve",
     "bench": "tsx bench/run.ts",
+    "bench:extension": "tsx bench/extension/run.ts",
     "bench:capture": "tsx bench/capture.ts",
     "bench:report": "tsx bench/report/generate.ts",
     "bench:agreement": "tsx bench/live/agreement.ts",
