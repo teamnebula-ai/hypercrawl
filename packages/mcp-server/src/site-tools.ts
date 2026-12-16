@@ -6,6 +6,7 @@ import { SearchMeasurement } from "./search-measurement.js";
 import { tryPublicSerp } from "./public-serp.js";
 import { recoverSerpTopic } from "./topic-recovery.js";
 import { recordSearxngAttempt, validSearxngResponse } from "./searxng-health.js";
+import { linkedInSiteQuery, type LinkedInSearcher } from "./collector-client.js";
 import { ledgerSpend, type SpendSink } from "./spend-ledger.js";
 import { assessBlock, classifyPage, crawlBudgetMs, documentFromHtml, looksBlocked, looksSoft404, type PageClass, type SerpRelevanceJudge, createSerpRelevanceJudgeFromEnv, shouldRetryForJev } from "@hypercrawl/core";
 import { parseSitemap, extractLinks, traverse, htmlToMarkdown, parseRobots, getSerpProvider, serpLooksBlocked, rankRelevantSerpResults, rankContextualSerpResults, serpResultsDegraded, normalizeSerpContext, enforceSiteOperator, envProxyPoolUrls, serpProviderOrder, searchBudgetFromEnv, withDeadline, contentHash, dataHash, classifyChange, removedUrls, type SerpResult, type TraverseDeps, serpOptsFromEnv, serpHttpFetch } from "@hypercrawl/core";
@@ -54,6 +55,8 @@ export interface SiteToolDeps {
   /** Raw HTTP GET (returns the body text). Used for JSON SERP providers (SearXNG) where a
    *  browser render would mangle the JSON. Defaults to global fetch. */
   httpFetch?: (url: string, init?: RequestInit) => Promise<string>;
+  /** LinkedIn's own search on the person's Mac (collector-client.ts). Throws when there is none for this tenant. */
+  linkedInSearch?: LinkedInSearcher;
   /** Optional advisory JEV judge for ambiguous SERP result sets. */
   serpRelevanceJudge?: SerpRelevanceJudge;
   /** Daily spend ledger (a judge that reports costUsd is a paid model call). */
@@ -67,6 +70,9 @@ export interface SiteToolDeps {
     save: (tenantId: string, snap: CrawlSnapshotLike) => Promise<void>;
   };
 }
+
+/** Most of a search budget LinkedIn's own search may use; a cold start plus one search took 17 s. */
+const LINKEDIN_SEARCH_MS = 30_000;
 
 /** Shared input schema: a seed URL plus scope + bound + browser knobs. */
 const scopeShape = {
@@ -994,8 +1000,30 @@ export function registerSiteTools(server: McpServer, deps: SiteToolDeps): void {
       let hits: SerpResult[] = [];
       let blocked = false;
       let attempts = 0;
+      // `site:linkedin.com/in` and `/company` have a better source than a proxied engine: LinkedIn's
+      // own search on the person's Mac. It spends their account's attention, so our free SearXNG
+      // node still goes first. A caller who named an engine gets that engine.
+      let linkedIn = s.provider || contextHint ? undefined : linkedInSiteQuery(s.query);
       for (const id of plan) {
         if (done.has(id)) continue;
+        if (linkedIn && deps.linkedInSearch && id !== "searxng") {
+          const { kind, keywords } = linkedIn;
+          linkedIn = undefined; // once per search
+          const started = performance.now();
+          try {
+            const found = await measurement.measure("provider", () =>
+              deps.linkedInSearch!(kind, keywords, Math.max(1, Math.min(LINKEDIN_SEARCH_MS, deadline - performance.now()))));
+            hits = rankRelevantSerpResults(s.query, found.results).slice(0, s.maxResults ?? 10);
+            measurement.attempt("linkedin", hits.length > 0 ? "results" : "empty", started, found.results.length, hits.length);
+          } catch {
+            measurement.attempt("linkedin", "transport_error", started); // not set up, off, or resting: the engines follow
+          }
+          if (hits.length > 0) {
+            answeredBy = "linkedin";
+            searchUrl = "https://www.linkedin.com/search/";
+            break;
+          }
+        }
         const next = getSerpProvider(id)!;
         const sliceMs = Math.min(budget.perEngineMs, deadline - performance.now());
         if ((poolCoolingDown && !next.json && !next.publicSearchUrl) || sliceMs <= 0) {

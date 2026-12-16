@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildCollectorReader } from "./collector-client.js";
+import { buildCollectorReader, buildLinkedInSearcher, CollectorUnavailableError, linkedInSiteQuery } from "./collector-client.js";
 import { buildServerDeps } from "./deps.js";
 import { runWithTenant } from "./tenant-context.js";
 
@@ -81,5 +81,37 @@ describe("Collector original-profile client", () => {
     const deps = buildServerDeps(env, { version: "test", tenantId: "owner", fetchHtml: fallback, renderHtml: fallback });
     await expect(deps.fetchHtml(url)).rejects.toThrow(/Collector is unavailable/);
     expect(fallback).not.toHaveBeenCalled();
+  });
+});
+
+describe("the Mac's own LinkedIn browser", () => {
+  const profile = "https://www.linkedin.com/in/example/";
+  const local = { ...page, url: profile, source: "local-browser" };
+  const found = { url: "https://www.linkedin.com/search/results/people/?keywords=x", results: [{ title: "Jane", url: profile }] };
+
+  it("accepts a page from it and keeps its source", async () => {
+    await expect(buildCollectorReader(env, () => "owner", async () => response(local))(profile)).resolves.toEqual(local);
+  });
+  it("reports a missing page as missing, not as an unavailable Collector that a proxied route should retry", async () => {
+    const read = buildCollectorReader(env, () => "owner", async () => new Response("{}", { status: 404 }))(profile);
+    await expect(read).rejects.toThrow(/no page at this address/);
+    await expect(read).rejects.not.toBeInstanceOf(CollectorUnavailableError);
+  });
+  it("searches for the owning tenant only, and refuses an unexpected answer", async () => {
+    const fetcher = vi.fn(async () => response(found));
+    await expect(buildLinkedInSearcher(env, () => "owner", fetcher)("people", "Jane Doe", 1000)).resolves.toEqual(found);
+    const [target, options] = fetcher.mock.calls[0]! as unknown as [URL, RequestInit];
+    expect([String(target), JSON.parse(options.body as string)]).toEqual(["http://127.0.0.1:9868/linkedin-search", { kind: "people", keywords: "Jane Doe" }]);
+    await expect(buildLinkedInSearcher(env, () => "other", fetcher)("people", "x", 1000)).rejects.toThrow(/this tenant/);
+    await expect(buildLinkedInSearcher({}, () => "owner", fetcher)("people", "x", 1000)).rejects.toThrow(/not connected/);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(buildLinkedInSearcher(env, () => "owner", async () => response({ results: "no" }))("people", "x", 1000)).rejects.toThrow();
+  });
+  it("takes over only a plain profile or company query", () => {
+    expect(linkedInSiteQuery("site:linkedin.com/in Jane Doe Acme")).toEqual({ kind: "people", keywords: "Jane Doe Acme" });
+    expect(linkedInSiteQuery('"Acme Corp" site:https://www.linkedin.com/company/')).toEqual({ kind: "companies", keywords: '"Acme Corp"' });
+    for (const q of ["Jane Doe linkedin", "site:linkedin.com/in", "site:linkedin.com Jane", "site:linkedin.com/jobs welder", "site:linkedin.com/in Jane -recruiter", "site:linkedin.com/in Jane OR Joan", "site:linkedin.com/in intitle:CTO Acme", "site:linkedin.com/in site:x.com Jane"]) {
+      expect(linkedInSiteQuery(q), q).toBeUndefined();
+    }
   });
 });
