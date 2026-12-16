@@ -1480,7 +1480,8 @@ so `hypercrawl auth save <site>` on this machine succeeds without editing the li
 and posts it to `/v1/sessions`. Collector 0.9.1 refuses the save when no server URL and
 key are set (that used to look like a successful local save and never reached the cloud).
 The server checks the login is signed in before keeping it, and the popup says
-"Synced and verified" or the failure reason. A save that cannot reach
+"Synced and verified" or the failure reason. Since Collector 0.9.3 a save keeps
+running when the popup closes, and the next popup on that site shows how it went. A save that cannot reach
 the server, as during a deploy, is tried once more. The server refuses browser requests from unknown
 origins ("origin not allowed"), but lets a Chrome extension reach `/v1/*` when it sends an API
 key. Set `HYPERCRAWL_EXTENSION_IDS` to accept only the listed extensions. Since

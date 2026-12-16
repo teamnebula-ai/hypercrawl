@@ -1,6 +1,6 @@
 import { sessionDomainForUrl, isLinkedInDomain } from "./src/capture.js";
-import { siteView, saveSite, collectSiteStorage } from "./src/save-site.js";
-import { saveLinkedInLogin } from "./src/linkedin-save.js";
+import { siteView } from "./src/save-site.js";
+import { lastResult } from "./src/actions.js";
 
 const $ = id => document.getElementById(id);
 const siteEl = $("site");
@@ -47,6 +47,19 @@ async function refresh() {
   secondary.disabled = false;
   scrape.disabled = !domain;
   hintEl.textContent = view.hint;
+  // The worker keeps the last save or scrape, so a reopened popup still shows how it went.
+  const { action } = await chrome.storage.session.get("action");
+  const last = lastResult(action, domain);
+  if (last) show(last.text, last.kind);
+  if (last?.running) primary.disabled = scrape.disabled = true;
+}
+
+/** Ask the worker to run it. refresh() shows the result from storage, here or in a later popup. */
+async function runAction(type, extra = {}) {
+  const reply = await chrome.runtime.sendMessage({ type, tabId, tabUrl, ...extra });
+  if (!reply) throw new Error("The Collector worker did not answer.");
+  if (!reply.ok) throw new Error(reply.error);
+  show(reply.message, "ok");
 }
 
 async function loadTab() {
@@ -75,17 +88,9 @@ primary.addEventListener("click", async () => {
   // returns at once when already granted. Declined: the save goes without localStorage.
   const canScript = view.mode === "site" ? chrome.permissions.request({ permissions: ["scripting"] }).catch(() => false) : Promise.resolve(false);
   try {
-    if (view.mode === "linkedin") {
-      show("Saving…", "");
-      const { message } = await saveLinkedInLogin({ cookiesApi: chrome.cookies, storage: chrome.storage.local, userAgent: navigator.userAgent });
-      show(message, "ok");
-    } else if (view.mode === "site") {
-      show("Saving…", "");
-      const localStorage = await canScript ? await collectSiteStorage({ scripting: chrome.scripting, tabId, domain }) : [];
-      const enrollPool = $("poolOption").checked === true;
-      const { message } = await saveSite({ cookiesApi: chrome.cookies, storage: chrome.storage.local, tabUrl, domain, userAgent: navigator.userAgent, localStorage, enrollPool });
-      show(message, "ok");
-    }
+    show("Saving…", "");
+    await canScript;
+    await runAction("save.login", { enrollPool: view.poolOption && $("poolOption").checked });
   } catch (err) {
     show(err && err.message ? err.message : String(err), "err");
   } finally {
@@ -113,9 +118,7 @@ scrape.addEventListener("click", async () => {
       throw new Error("Chrome permission was declined. Scrape this page needs it to read the tab.");
     }
     show("Scraping…", "");
-    const reply = await chrome.runtime.sendMessage({ type: "scrape.page", tabId, tabUrl });
-    if (!reply || !reply.ok) throw new Error(reply && reply.error ? reply.error : "The Collector worker did not answer.");
-    show(reply.message, "ok");
+    await runAction("scrape.page");
   } catch (err) {
     show(err && err.message ? err.message : String(err), "err");
   } finally {
@@ -143,7 +146,7 @@ $("saveAllow").addEventListener("click", async e => {
 });
 
 chrome.storage.onChanged.addListener(changes => {
-  if (changes.connected || changes.allow || changes.linkedinConnected || changes.serverUrl || changes.apiKey) refresh();
+  if (changes.action || changes.connected || changes.allow || changes.linkedinConnected || changes.serverUrl || changes.apiKey) refresh();
 });
 
 loadTab();

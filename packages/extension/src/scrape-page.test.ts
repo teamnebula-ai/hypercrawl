@@ -3,7 +3,7 @@
  * rows on the hosted server. chrome.scripting, storage and fetch are faked.
  */
 import { describe, expect, it, vi } from "vitest";
-import { createScrapeHandler, scrapePage } from "./scrape-page.js";
+import { scrapePage } from "./scrape-page.js";
 import { extractPageRows } from "./page-extract.js";
 import { extractLinkedInRows } from "./linkedin-extract.js";
 
@@ -65,33 +65,5 @@ describe("scrapePage", () => {
     const f = fakes();
     f.fetchFn.mockResolvedValueOnce(new Response(JSON.stringify({ error: "api key not permitted for datasets" }), { status: 403 }));
     await expect(run(f)).rejects.toThrow("HyperCrawl answered 403: api key not permitted for datasets");
-  });
-});
-
-describe("createScrapeHandler", () => {
-  const api = (f: ReturnType<typeof fakes>) => ({ runtime: { id: "ext" }, scripting: f.scripting, storage: { local: f.storage } });
-
-  it("answers the popup with the saved message", async () => {
-    const f = fakes();
-    const handle = createScrapeHandler(api(f), { fetchFn: f.fetchFn, formatTime });
-    expect(await handle({ type: "scrape.page", tabId: 7, tabUrl: "https://example.test/list" }, { id: "ext" }))
-      .toEqual({ ok: true, message: "Saved 2 rows as dataset ds-1, deleted [2026-10-17T15:00:00.000Z].", datasetId: "ds-1" });
-  });
-
-  it("ignores other messages and refuses senders other than this extension's popup", async () => {
-    const f = fakes();
-    const handle = createScrapeHandler(api(f), { fetchFn: f.fetchFn, formatTime });
-    expect(await handle({ type: "other" }, { id: "ext" })).toBeUndefined();
-    const msg = { type: "scrape.page", tabId: 7, tabUrl: "https://example.test/list" };
-    expect(await handle(msg, { id: "other-ext" })).toEqual({ ok: false, error: "Scrape requests come only from the Collector popup." });
-    expect(await handle(msg, { id: "ext", tab: { id: 3 } })).toMatchObject({ ok: false });
-    expect(f.scripting.executeScript).not.toHaveBeenCalled();
-  });
-
-  it("reports a missing scripting permission instead of throwing", async () => {
-    const f = fakes();
-    const handle = createScrapeHandler({ runtime: { id: "ext" }, storage: { local: f.storage } }, { fetchFn: f.fetchFn });
-    expect(await handle({ type: "scrape.page", tabId: 7, tabUrl: "https://example.test/list" }, { id: "ext" }))
-      .toEqual({ ok: false, error: "Allow Chrome's scripting permission to scrape pages." });
   });
 });
